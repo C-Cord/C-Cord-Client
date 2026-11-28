@@ -848,7 +848,8 @@ static bool rest_job_attach(ccord_rest_queue *q, ccord_rest_job *job)
     job->headers = curl_slist_append(job->headers, ct_hdr);
   }
   char ua_hdr[256];
-  int uan = snprintf(ua_hdr, sizeof ua_hdr, "User-Agent: %s", ccord_live_user_agent());
+  const char *user_agent = job->pre_auth ? "C-Cord/" CCORD_VERSION_STRING : ccord_live_user_agent();
+  int uan = snprintf(ua_hdr, sizeof ua_hdr, "User-Agent: %s", user_agent);
   if (uan < 0 || (size_t)uan >= sizeof ua_hdr) {
     rest_job_detach_easy(q, job, true);
     return false;
