@@ -2699,6 +2699,217 @@ static void test_mobile_idle_wake_touch_scroll_and_buttons(void)
   step_frames(2, 20);
 }
 
+static void check_audit_interactive_layout(float vw, float fs_control, bool after_last_modal)
+{
+  const uis_audit *a = uis_audit_get();
+  uint32_t start = 0;
+  if (after_last_modal) {
+    for (uint32_t i = 0; i < a->kept; i++) {
+      if (a->rec[i].kind == UIS_K_MODAL) start = i + 1;
+    }
+  }
+  int interactive = 0;
+  ccord_rect seen[UIS_AUDIT_MAX];
+  int nseen = 0;
+  for (uint32_t i = start; i < a->kept; i++) {
+    uis_kind k = a->rec[i].kind;
+    if (k != UIS_K_BUTTON && k != UIS_K_CHIP) continue;
+    ccord_rect rc = a->rec[i].rect;
+    if (rc.w <= 0.0f || rc.h <= 0.0f) continue;
+    CT_CHECK(rc.x >= -0.5f && rc.x + rc.w <= vw + 0.5f);
+    if (k == UIS_K_BUTTON && rc.h < UIS_MOB_H_BTN_LG - 0.5f) {
+      CT_CHECK(fabsf(a->rec[i].font_px - fs_control) < 0.01f);
+    }
+    for (int j = 0; j < nseen; j++) {
+      bool sep_x = (rc.x + rc.w <= seen[j].x + 0.5f) || (seen[j].x + seen[j].w <= rc.x + 0.5f);
+      bool sep_y = (rc.y + rc.h <= seen[j].y + 0.5f) || (seen[j].y + seen[j].h <= rc.y + 0.5f);
+      CT_CHECK(sep_x || sep_y);
+    }
+    if (nseen < UIS_AUDIT_MAX) seen[nseen++] = rc;
+    interactive++;
+  }
+  CT_CHECK(interactive > 0);
+}
+
+static void test_mobile_my_account_and_wake_failover_no_overlap(void)
+{
+  ccord_ui_set_safe_insets(F.ui, 44.0f, 0.0f, 34.0f, 0.0f);
+  ccord_ui_set_keyboard_inset(F.ui, 0.0f);
+  ccord_ui_set_mobile_mode(F.ui, true);
+  ccord_ui_set_touch_mode(F.ui, true);
+
+  ccord_account_view saved_av = F.ui->account_view;
+  ccord_ui_cloud_info saved_ci = F.ui->cloud_info;
+  bool saved_failover = ccord_ui_pref_wake_failover();
+
+  F.ui->account_view.signed_in = true;
+  F.ui->account_view.can_sign_out = true;
+  F.ui->account_view.can_refresh = true;
+  F.ui->account_view.display_name = "VeryLongDisplayNameThatTestsWrappingAndEllipsis";
+  F.ui->account_view.username = "extremelylongusername_mobile_test";
+  snprintf(F.ui->account_view.user_id_text, sizeof F.ui->account_view.user_id_text, "1234567890123456789");
+
+  static const float k_widths[] = {320.0f, 360.0f, 412.0f};
+  for (size_t wi = 0; wi < sizeof k_widths / sizeof k_widths[0]; wi++) {
+    float vw = k_widths[wi];
+    ccord_ui_set_viewport(F.ui, vw, 780.0f);
+    uis_tokens tk = uis_tokens_of(F.ui);
+
+    // 1. My Account -> Overview, Standing, MFA subviews and compact modals.
+    ui_open_settings(F.ui, true);
+    F.ui->mobile_settings_detail = true;
+    F.ui->settings_page = SP_ACCOUNT;
+    F.ui->settings_category = st_k_pages[SP_ACCOUNT].category;
+    step_frames(2, 20);
+
+    uis_audit_reset();
+    ccord_render_begin(F.renderer, F.theme.c.bg_primary);
+    ccord_ui_draw(F.ui, F.renderer);
+    ccord_render_end(F.renderer);
+    check_audit_interactive_layout(vw, tk.fs_control, false);
+
+    // Find the Standing sub-tab chip and tap it to enter Standing subview.
+    const uis_audit *ov_a = uis_audit_get();
+    ccord_rect chips[4] = {0};
+    int nchips = 0;
+    for (uint32_t i = 0; i < ov_a->kept && nchips < 4; i++) {
+      if (ov_a->rec[i].kind == UIS_K_CHIP) chips[nchips++] = ov_a->rec[i].rect;
+    }
+    CT_CHECK(nchips >= 2);
+    if (nchips >= 2) {
+      touch_tap(chips[1].x + chips[1].w * 0.5f, chips[1].y + chips[1].h * 0.5f);
+      step_frames(2, 20);
+      uis_audit_reset();
+      ccord_render_begin(F.renderer, F.theme.c.bg_primary);
+      ccord_ui_draw(F.ui, F.renderer);
+      ccord_render_end(F.renderer);
+      check_audit_interactive_layout(vw, tk.fs_control, false);
+
+      // Return to Overview subview.
+      touch_tap(chips[0].x + chips[0].w * 0.5f, chips[0].y + chips[0].h * 0.5f);
+      step_frames(2, 20);
+    }
+
+    // Scroll Overview to bring Authenticator / MFA button into viewport and enter MFA subview.
+    for (int sc = 0; sc < 8 && !st_account_security_active(F.ui); sc++) {
+      ui_open_settings(F.ui, true);
+      F.ui->settings_page = SP_ACCOUNT;
+      F.ui->settings_category = st_k_pages[SP_ACCOUNT].category;
+      F.ui->mobile_settings_detail = true;
+      uis_audit_reset();
+      ccord_render_begin(F.renderer, F.theme.c.bg_primary);
+      ccord_ui_draw(F.ui, F.renderer);
+      ccord_render_end(F.renderer);
+      const uis_audit *ma = uis_audit_get();
+      ccord_rect cand[64];
+      int ncand = 0;
+      for (uint32_t i = 0; i < ma->kept && ncand < 64; i++) {
+        if (ma->rec[i].kind == UIS_K_BUTTON && ma->rec[i].rect.y >= 110.0f &&
+            ma->rec[i].rect.y + ma->rec[i].rect.h <= 720.0f) {
+          cand[ncand++] = ma->rec[i].rect;
+        }
+      }
+      for (int bi = 0; bi < ncand && !st_account_security_active(F.ui); bi++) {
+        touch_tap(cand[bi].x + cand[bi].w * 0.5f, cand[bi].y + cand[bi].h * 0.5f);
+        step_frames(1, 20);
+        if (st_account_modal_open()) {
+          (void)ccord_ui_handle_input(F.ui, &(ccord_input_event){.type = CCORD_IN_KEY_DOWN, .key = CCORD_KEY_ESCAPE});
+          step_frames(1, 20);
+        }
+        if (F.ui->settings_page != SP_ACCOUNT || !F.ui->settings_open) {
+          ui_open_settings(F.ui, true);
+          F.ui->settings_page = SP_ACCOUNT;
+          F.ui->settings_category = st_k_pages[SP_ACCOUNT].category;
+          F.ui->mobile_settings_detail = true;
+          step_frames(1, 20);
+        }
+      }
+      if (!st_account_security_active(F.ui)) {
+        (void)ccord_ui_handle_input(F.ui, &(ccord_input_event){.type = CCORD_IN_WHEEL, .x = vw * 0.5f, .y = 400.0f, .wheel = -3.0f});
+        step_frames(1, 20);
+      }
+    }
+    CT_CHECK(st_account_security_active(F.ui));
+    uis_audit_reset();
+    ccord_render_begin(F.renderer, F.theme.c.bg_primary);
+    ccord_ui_draw(F.ui, F.renderer);
+    ccord_render_end(F.renderer);
+    check_audit_interactive_layout(vw, tk.fs_control, false);
+    (void)st_account_handle_back(F.ui);
+    step_frames(1, 20);
+
+    // Check compact protected modals (TOTP setup & MFA challenge) for button/chip non-overlap.
+    const int k_modals[] = {ST_AMOD_TOTP_SETUP, ST_AMOD_MFA_CHALLENGE};
+    for (size_t mi = 0; mi < 2; mi++) {
+      ui_open_settings(F.ui, true);
+      F.ui->settings_page = SP_ACCOUNT;
+      F.ui->settings_category = st_k_pages[SP_ACCOUNT].category;
+      F.ui->mobile_settings_detail = true;
+      st_account_open_modal(F.ui, k_modals[mi], k_modals[mi] == ST_AMOD_MFA_CHALLENGE ? "mob_ticket" : nullptr);
+      step_frames(1, 20);
+      uis_audit_reset();
+      ccord_render_begin(F.renderer, F.theme.c.bg_primary);
+      ccord_ui_draw(F.ui, F.renderer);
+      ccord_render_end(F.renderer);
+      check_audit_interactive_layout(vw, tk.fs_control, true);
+      (void)ccord_ui_handle_input(F.ui, &(ccord_input_event){.type = CCORD_IN_KEY_DOWN, .key = CCORD_KEY_ESCAPE});
+      step_frames(1, 20);
+    }
+
+    // 2. Settings -> C-Cord failover chips on mobile at 320dp & 360dp.
+    if (vw <= 360.5f) {
+      F.ui->cloud_info = (ccord_ui_cloud_info){
+        .available = true,
+        .authenticated = true,
+        .wake_enabled = true,
+        .wake_connected = true,
+        .companion_online = false,
+        .is_mobile = true,
+        .battery_unrestricted = false,
+        .device_count = 2,
+      };
+      snprintf(F.ui->cloud_info.username, sizeof F.ui->cloud_info.username, "mobiletester");
+      ui_open_settings(F.ui, true);
+      F.ui->settings_page = SP_CCORD;
+      F.ui->settings_category = st_k_pages[SP_CCORD].category;
+      F.ui->mobile_settings_detail = true;
+      ccord_ui_pref_set_wake_failover(true);
+      step_frames(1, 20);
+      // Scroll down to reveal Companion Wake failover chips inside Settings -> C-Cord.
+      for (int s = 0; s < 10; s++) {
+        (void)ccord_ui_handle_input(F.ui, &(ccord_input_event){.type = CCORD_IN_WHEEL, .x = vw * 0.5f, .y = 400.0f, .wheel = -3.0f});
+        step_frames(1, 20);
+      }
+      ccord_settings_m6_prefs_debug pdbg = {0};
+      ui_settings_m6_prefs_get_debug(F.ui, &pdbg);
+      CT_CHECK(pdbg.wake_failover_chips[0].w > 0.0f && pdbg.wake_failover_chips[1].w > 0.0f);
+      CT_CHECK(pdbg.wake_failover_chips[0].x >= -0.5f);
+      CT_CHECK(pdbg.wake_failover_chips[1].x + pdbg.wake_failover_chips[1].w <= vw + 0.5f);
+      CT_CHECK(pdbg.wake_failover_chips[0].x + pdbg.wake_failover_chips[0].w <= pdbg.wake_failover_chips[1].x + 0.5f ||
+               pdbg.wake_failover_chips[0].y + pdbg.wake_failover_chips[0].h <= pdbg.wake_failover_chips[1].y + 0.5f);
+      touch_tap(pdbg.wake_failover_chips[1].x + pdbg.wake_failover_chips[1].w * 0.5f,
+                pdbg.wake_failover_chips[1].y + pdbg.wake_failover_chips[1].h * 0.5f);
+      step_frames(2, 20);
+      ui_settings_m6_prefs_get_debug(F.ui, &pdbg);
+      CT_CHECK(!ccord_ui_pref_wake_failover() && !pdbg.wake_failover_on);
+      touch_tap(pdbg.wake_failover_chips[0].x + pdbg.wake_failover_chips[0].w * 0.5f,
+                pdbg.wake_failover_chips[0].y + pdbg.wake_failover_chips[0].h * 0.5f);
+      step_frames(2, 20);
+      ui_settings_m6_prefs_get_debug(F.ui, &pdbg);
+      CT_CHECK(ccord_ui_pref_wake_failover() && pdbg.wake_failover_on);
+    }
+
+    ui_open_settings(F.ui, false);
+    step_frames(1, 20);
+  }
+
+  F.ui->account_view = saved_av;
+  F.ui->cloud_info = saved_ci;
+  ccord_ui_pref_set_wake_failover(saved_failover);
+  ccord_ui_set_viewport(F.ui, 360.0f, 780.0f);
+  ccord_ui_set_mobile_mode(F.ui, true);
+}
+
 int main(void)
 {
   test_mobile_layout_geometry();
@@ -2728,6 +2939,7 @@ int main(void)
   test_mobile_smooth_kinetic_scrolling();
   test_mobile_text_wrapping_no_overflow();
   test_mobile_idle_wake_touch_scroll_and_buttons();
+  test_mobile_my_account_and_wake_failover_no_overlap();
   fixture_destroy();
   return CT_RESULT("test_ui_mobile");
 }

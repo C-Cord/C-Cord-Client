@@ -641,4 +641,5 @@ bool ccord_ui_stream_preview_hidden(const ccord_ui *ui);
 bool ccord_ui_streamer_mode(const ccord_ui *ui);
 bool ccord_ui_pref_game_detection(void);
 bool ccord_ui_pref_close_to_background(void);
+bool ccord_ui_pref_wake_failover(void);
 bool ccord_ui_notify_desktop_enabled(const ccord_ui *ui);

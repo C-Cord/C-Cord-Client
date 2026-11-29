@@ -824,6 +824,27 @@ static void test_close_to_background(void)
   ui_settings_save(F.ui);
 }
 
+// Companion Wake failover: default ON, persists across settings.ini save/reload, handles bool values safely.
+static void test_companion_wake_failover_pref(void)
+{
+  CT_CHECK(ccord_ui_pref_wake_failover());
+  ccord_ui_pref_set_wake_failover(false);
+  ui_settings_save(F.ui);
+  teardown();
+  CT_CHECK(setup("test_ui_user_settings", false));
+  CT_CHECK(!ccord_ui_pref_wake_failover());
+
+  CT_CHECK(ui_settings_m6_prefs_ini_visit(F.ui, "companion_wake_failover", "1"));
+  CT_CHECK(ccord_ui_pref_wake_failover());
+  CT_CHECK(ui_settings_m6_prefs_ini_visit(F.ui, "companion_wake_failover", "0"));
+  CT_CHECK(!ccord_ui_pref_wake_failover());
+  CT_CHECK(ui_settings_m6_prefs_ini_visit(F.ui, "companion_wake_failover", "bogus"));
+  CT_CHECK(!ccord_ui_pref_wake_failover());
+
+  ccord_ui_pref_set_wake_failover(true);
+  ui_settings_save(F.ui);
+}
+
 // Stub overlays: open marks open, a typed key/text does not reach the composer, Escape closes.
 static void test_overlay_stubs(void)
 {
@@ -1219,6 +1240,7 @@ int main(int argc, char **argv)
   test_streamer_page();
   test_client_prefs();
   test_close_to_background();
+  test_companion_wake_failover_pref();
   test_overlay_stubs();
   test_update_banner_and_settings();
   test_plugins_revamp_desktop();

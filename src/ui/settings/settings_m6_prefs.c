@@ -155,11 +155,12 @@ static struct {
   int jump_present_messages;
   bool game_detection;
   bool close_background;      // settings.ini key close_to_tray (default on): window close keeps C-Cord in the tray
+  bool wake_failover;         // settings.ini key companion_wake_failover (default on): fall back to direct notifications on drop
   float sounds_scroll;        // vertical scroll offset for 1-col Customize Sounds list on narrow viewports
 } s_prefs = {.drawn_page = -1, .notify_badge = true,
              .streamer_hide_personal = true, .streamer_hide_invites = true,
              .streamer_disable_sounds = true, .streamer_disable_notifications = true,
-             .jump_present_messages = 10, .game_detection = true};
+             .jump_present_messages = 10, .game_detection = true, .close_background = true, .wake_failover = true};
 
 #define P_JUMP_PRESENT_MIN 1
 #define P_JUMP_PRESENT_MAX 100
@@ -181,6 +182,7 @@ void ui_settings_m6_prefs_reset(void)
   s_prefs.jump_present_messages = P_JUMP_PRESENT_DEFAULT;
   s_prefs.game_detection = true;
   s_prefs.close_background = true;
+  s_prefs.wake_failover = true;
   s_prefs.sounds_scroll = 0.0f;
 }
 
@@ -644,6 +646,10 @@ bool ui_settings_m6_prefs_ini_visit(ccord_ui *ui, const char *key, const char *v
     if (p_ini_bool(value, &bv)) s_prefs.notify_focus_suppress = bv;
     return true;
   }
+  if (strcmp(key, "companion_wake_failover") == 0) {
+    if (p_ini_bool(value, &bv)) s_prefs.wake_failover = bv;
+    return true;
+  }
   for (unsigned k = 0; k < UI_SOUND_KIND_COUNT; k++) {
     if (strcmp(key, ui_sound_kinds[k].ini) != 0) continue;
     if (p_ini_bool(value, &bv)) {
@@ -672,6 +678,7 @@ void ui_settings_m6_prefs_ini_save(const ccord_ui *ui, FILE *f)
   fprintf(f, "notify_suppress_focused = %d\n", s_prefs.notify_focus_suppress ? 1 : 0);
   fprintf(f, "jump_present_messages = %d\n", s_prefs.jump_present_messages);
   fprintf(f, "game_detection = %d\n", s_prefs.game_detection ? 1 : 0);
+  fprintf(f, "companion_wake_failover = %d\n", s_prefs.wake_failover ? 1 : 0);
   for (unsigned k = 0; k < UI_SOUND_KIND_COUNT; k++) {
     fprintf(f, "%s = %d\n", ui_sound_kinds[k].ini, ui_sound_kind_enabled(ui, k) ? 1 : 0);
   }
@@ -690,6 +697,10 @@ void ccord_ui_pref_set_jump_present_messages(int n)
 bool ccord_ui_pref_close_to_background(void) { return s_prefs.close_background; }
 
 void ccord_ui_pref_set_close_to_background(bool on) { s_prefs.close_background = on; }
+
+bool ccord_ui_pref_wake_failover(void) { return s_prefs.wake_failover; }
+
+void ccord_ui_pref_set_wake_failover(bool on) { s_prefs.wake_failover = on; }
 
 bool ccord_ui_pref_game_detection(void) { return s_prefs.game_detection; }
 
@@ -1297,6 +1308,29 @@ static ccord_rect p_cloud_wake_toggle_hit(const ccord_ui *ui, ccord_rect c)
   return (ui && ui->mobile_layout) ? uis_hit_padded(tr, 56.0f, UIS_MOB_TOUCH_H) : tr;
 }
 
+static bool p_cloud_show_failover(const ccord_ui_cloud_info *ci)
+{
+  return ci && ci->is_mobile && ci->authenticated && ci->wake_enabled;
+}
+
+static float p_cloud_failover_extra(const ccord_ui *ui, const ccord_ui_cloud_info *ci)
+{
+  if (!p_cloud_show_failover(ci)) return 0.0f;
+  float ch = uis_chip_h_for(ui, UIS_H_CHIP);
+  return 12.0f + 18.0f + ch + 42.0f;
+}
+
+static ccord_rect p_cloud_failover_chip(const ccord_ui *ui, ccord_rect c, int idx)
+{
+  ccord_rect wrow = p_cloud_wake_row(ui, c);
+  float fy = wrow.y + fmaxf(wrow.h, 38.0f) + 12.0f + 18.0f;
+  float inner_w = fmaxf(c.w - 28.0f, 120.0f);
+  float gap = 8.0f;
+  float cw = floorf((inner_w - gap) * 0.5f);
+  float ch = uis_chip_h_for(ui, UIS_H_CHIP);
+  return (ccord_rect){c.x + 14.0f + (float)idx * (cw + gap), fy, cw, ch};
+}
+
 static bool p_cloud_show_battery_warn(const ccord_ui_cloud_info *ci)
 {
   return ci && ci->is_mobile && ci->authenticated && ci->wake_enabled && !ci->battery_unrestricted;
@@ -1307,7 +1341,8 @@ static ccord_rect p_cloud_battery_btn(const ccord_ui *ui, ccord_rect c)
   ccord_rect wrow = p_cloud_wake_row(ui, c);
   float bh = uis_btn_h_for(ui, 28.0f);
   float bw = fminf(fmaxf(c.w - 28.0f, 120.0f), 220.0f);
-  return (ccord_rect){c.x + 14.0f, wrow.y + 62.0f, bw, bh};
+  float extra = p_cloud_failover_extra(ui, ui ? &ui->cloud_info : nullptr);
+  return (ccord_rect){c.x + 14.0f, wrow.y + fmaxf(wrow.h, 38.0f) + extra + 26.0f, bw, bh};
 }
 
 static void p_draw_cloud_card(ccord_ui *ui, ccord_renderer *r, ccord_rect c)
@@ -1316,15 +1351,26 @@ static void p_draw_cloud_card(ccord_ui *ui, ccord_renderer *r, ccord_rect c)
   const ccord_ui_cloud_info *ci = &ui->cloud_info;
   float y = p_cloud_card_y(ui, c);
   float bh = uis_btn_h_for(ui, 30.0f);
+  bool show_fail = p_cloud_show_failover(ci);
+  float fail_extra = p_cloud_failover_extra(ui, ci);
   bool show_batt = p_cloud_show_battery_warn(ci);
-  float batt_extra = show_batt ? (62.0f + uis_btn_h_for(ui, 28.0f)) : 0.0f;
-  float card_h = ci->authenticated ? (186.0f + bh + batt_extra) : (104.0f + bh);
+  float batt_extra = show_batt ? (34.0f + uis_btn_h_for(ui, 28.0f)) : 0.0f;
+  ccord_rect wrow = p_cloud_wake_row(ui, c);
+  float card_h;
+  if (!ci->authenticated) {
+    card_h = 104.0f + bh;
+  } else if (show_fail) {
+    card_h = (wrow.y - y) + fmaxf(wrow.h, 38.0f) + fail_extra + batt_extra + 28.0f;
+  } else {
+    card_h = 186.0f + bh + (show_batt ? (62.0f + uis_btn_h_for(ui, 28.0f)) : 0.0f);
+  }
   ccord_rect card = {c.x, y, c.w, card_h};
   uis_card(ui, r, card);
 
   ccord_text_style ov = ui_style(ui, CCORD_FONT_BOLD, tk.fs_overline, COL(text_muted));
   ccord_text_style hs = ui_style(ui, CCORD_FONT_BOLD, tk.fs_body, COL(text_header));
   ccord_text_style ms = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_control, COL(text_secondary));
+  ccord_text_style cs = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_caption, COL(text_muted));
   ccord_text_style er = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_caption, COL(danger));
   float inner_w = fmaxf(c.w - 28.0f, 100.0f);
 
@@ -1381,14 +1427,22 @@ static void p_draw_cloud_card(ccord_ui *ui, ccord_renderer *r, ccord_rect c)
   }
 
   // Companion Wake toggle + live status
-  ccord_rect wrow = p_cloud_wake_row(ui, c);
   ccord_text_draw(r, "COMPANION WAKE RELAY", 20, wrow.x, wrow.y, &ov, 0.0f);
   char wnote[192];
   if (ci->is_mobile) {
-    snprintf(wnote, sizeof wnote, "%s · %zu device%s",
-             ci->companion_online ? "Desktop Companion Online (battery-saver wake active)"
-                                  : (ci->wake_connected ? "Connected · No Desktop Companion online" : "Wake socket offline"),
-             ci->device_count, ci->device_count == 1 ? "" : "s");
+    const char *wstate;
+    if (!ci->wake_enabled) {
+      wstate = "Wake relay disabled";
+    } else if (ci->companion_online) {
+      wstate = "Desktop Companion online (low-power wake active)";
+    } else if (ci->wake_connected) {
+      wstate = s_prefs.wake_failover ? "Desktop offline · Using direct notifications"
+                                     : "Desktop offline · Waiting in power-saving mode";
+    } else {
+      wstate = s_prefs.wake_failover ? "c-cord.org offline · Using direct notifications"
+                                     : "c-cord.org offline · Waiting in power-saving mode";
+    }
+    snprintf(wnote, sizeof wnote, "%s · %zu device%s", wstate, ci->device_count, ci->device_count == 1 ? "" : "s");
   } else {
     snprintf(wnote, sizeof wnote, "%s · %zu device%s",
              ci->wake_connected ? "Online as Desktop Companion (relays bare pings to mobile)" : "Wake relay paused/offline",
@@ -1398,11 +1452,26 @@ static void p_draw_cloud_card(ccord_ui *ui, ccord_renderer *r, ccord_rect c)
   uis_state wst = {.hover = ui_in_rect(ui->mx, ui->my, p_cloud_wake_toggle_hit(ui, c))};
   uis_toggle(ui, r, wrow, ci->wake_enabled, wst, "m6cw", 1);
 
+  if (show_fail) {
+    float fy = wrow.y + fmaxf(wrow.h, 38.0f) + 12.0f;
+    ccord_text_draw_ellipsis(r, "IF COMPANION OR C-CORD.ORG DROPS", 32, c.x + 14.0f, fy, inner_w, &ov);
+    ccord_rect c0 = p_cloud_failover_chip(ui, c, 0);
+    ccord_rect c1 = p_cloud_failover_chip(ui, c, 1);
+    uis_chip(ui, r, c0, "Fall Back to Direct",
+             (uis_state){.hover = ui_in_rect(ui->mx, ui->my, c0), .selected = s_prefs.wake_failover}, "m6cf", 0);
+    uis_chip(ui, r, c1, "Stay Power-Saving",
+             (uis_state){.hover = ui_in_rect(ui->mx, ui->my, c1), .selected = !s_prefs.wake_failover}, "m6cf", 1);
+    const char *fdesc = s_prefs.wake_failover
+                            ? "Switches to direct Discord notifications until companion wake returns."
+                            : "Stays in power-saving mode and waits for c-cord.org and desktop to return.";
+    ccord_text_draw(r, fdesc, strlen(fdesc), c.x + 14.0f, c0.y + c0.h + 6.0f, &cs, inner_w);
+  }
+
   if (show_batt) {
     ccord_text_style ws = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_caption, COL(status_idle));
     const char *wmsg = "Android battery optimization can put Wake offline while asleep.";
-    ccord_text_draw_ellipsis(r, wmsg, strlen(wmsg), c.x + 14.0f, wrow.y + 42.0f, inner_w, &ws);
     ccord_rect bbtn = p_cloud_battery_btn(ui, c);
+    ccord_text_draw_ellipsis(r, wmsg, strlen(wmsg), c.x + 14.0f, bbtn.y - 20.0f, inner_w, &ws);
     uis_button(ui, r, bbtn, "Allow Unrestricted Battery", UIS_BTN_PRIMARY, UIS_BTN_S_SM,
                (uis_state){.hover = ui_in_rect(ui->mx, ui->my, bbtn),
                            .disabled = !ui->d.host.cloud_request_battery_unrestricted},
@@ -1412,7 +1481,6 @@ static void p_draw_cloud_card(ccord_ui *ui, ccord_renderer *r, ccord_rect c)
   if (ci->error_text[0]) {
     ccord_text_draw_ellipsis(r, ci->error_text, strlen(ci->error_text), c.x + 14.0f, card.y + card.h - 22.0f, inner_w, &er);
   } else if (ci->status_text[0]) {
-    ccord_text_style cs = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_caption, COL(text_muted));
     ccord_text_draw_ellipsis(r, ci->status_text, strlen(ci->status_text), c.x + 14.0f, card.y + card.h - 22.0f, inner_w, &cs);
   }
 }
@@ -1569,6 +1637,16 @@ static bool p_click_ccord(ccord_ui *ui, ccord_rect c, float x, float y)
       ui->dirty = true;
       return true;
     }
+    if (p_cloud_show_failover(ci)) {
+      for (int i = 0; i < 2; i++) {
+        if (ui_in_rect(x, y, p_cloud_failover_chip(ui, c, i))) {
+          s_prefs.wake_failover = (i == 0);
+          ui->dirty = true;
+          ui_settings_save(ui);
+          return true;
+        }
+      }
+    }
     if (p_cloud_show_battery_warn(ci) && ui_in_rect(x, y, p_cloud_battery_btn(ui, c))) {
       if (ui->d.host.cloud_request_battery_unrestricted) {
         ui->d.host.cloud_request_battery_unrestricted(ui->d.host.ud);
@@ -1666,7 +1744,12 @@ void ui_settings_m6_prefs_get_debug(const ccord_ui *ui, ccord_settings_m6_prefs_
       out->update_primary = p_update_primary_btn(ui, c);
       if (ui->update_info.release_url[0]) out->update_notes = p_update_notes_btn(ui, c);
     }
+    if (ui && p_cloud_show_failover(&ui->cloud_info)) {
+      out->wake_failover_chips[0] = p_cloud_failover_chip(ui, c, 0);
+      out->wake_failover_chips[1] = p_cloud_failover_chip(ui, c, 1);
+    }
     out->close_background_on = s_prefs.close_background;
+    out->wake_failover_on = s_prefs.wake_failover;
     out->jump_value = s_prefs.jump_present_messages;
     out->game_detection_on = s_prefs.game_detection;
     return;

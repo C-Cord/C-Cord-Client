@@ -64,6 +64,10 @@ void ccord_ui_pref_set_game_detection(bool on);
 // tray instead of quitting. Same pref as the Advanced "CLOSE TO TRAY" row; the app is told through
 // host.set_close_to_tray.
 void ccord_ui_pref_set_close_to_background(bool on);
+// Companion Wake failover (settings.ini key companion_wake_failover, default ON): when true, mobile
+// automatically falls back to direct Discord background notifications if Desktop Companion or c-cord.org
+// drops out; when false, mobile stays in power-saving mode awaiting their return.
+void ccord_ui_pref_set_wake_failover(bool on);
 
 // Streamer-mode masking for sensitive account/invite strings: returns `text` unchanged when
 // streamer mode is off (or text is empty), otherwise a '*' mask of the same byte length in `out`.
@@ -88,8 +92,9 @@ typedef struct ccord_settings_m6_prefs_debug {
   // C-Cord page (CCORD_M6_PREFS_CCORD)
   ccord_rect jump_minus, jump_track, jump_plus, game_toggle, notify_badge, notify_focus, close_background;
   ccord_rect update_primary, update_notes;
+  ccord_rect wake_failover_chips[2];
   int jump_value;
-  bool game_detection_on, close_background_on;
+  bool game_detection_on, close_background_on, wake_failover_on;
   bool notify_badge_on, notify_focus_suppress;
   // Accessibility
   ccord_rect gif_toggle, emoji_toggle, sticker_chips[3], reduced_motion_toggle, display_chips[2];
