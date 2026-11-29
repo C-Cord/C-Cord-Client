@@ -191,6 +191,68 @@ void app_pump(app *a)
         (void)ccord_session_link_event(a->session, lev, &lerr);
       }
     }
+    bool cloud_wake_on = ccord_cloud_wake_active(a->cloud);
+    bool comp_online = ccord_cloud_companion_online(a->cloud);
+    if (!cloud_wake_on || comp_online) {
+      // Reset drop-notification dedup once companion returns or Companion Wake is turned off.
+      a->last_drop_notified = CCORD_CLOUD_DROP_NONE;
+    }
+    ccord_cloud_drop_reason drop = CCORD_CLOUD_DROP_NONE;
+    while (ccord_cloud_pop_drop(a->cloud, &drop)) {
+      if (drop == CCORD_CLOUD_DROP_NONE) continue;
+      bool failover = ccord_ui_pref_wake_failover();
+      bool notify_on = !a->ui || ccord_ui_notify_desktop_enabled(a->ui);
+      bool bg_or_unfocused = !a->platform || ccord_platform_in_background(a->platform) ||
+                             !ccord_platform_window_focused(a->platform);
+      uint64_t bt_now = app_boottime_ms(a);
+      bool cooldown_ok = (a->last_drop_notified != (uint8_t)drop) ||
+                         (a->cloud_drop_notify_ms == 0u) ||
+                         (bt_now >= a->cloud_drop_notify_ms + 60000ULL);
+      bool skip_offline_server = (drop == CCORD_CLOUD_DROP_SERVER && !a->network_online);
+      if (!a->virtual_clock && notify_on && cloud_wake_on && cooldown_ok && !skip_offline_server) {
+        const char *title = (drop == CCORD_CLOUD_DROP_COMPANION)
+                                ? "Desktop Companion Offline"
+                                : "c-cord.org Relay Offline";
+        const char *body;
+        if (drop == CCORD_CLOUD_DROP_COMPANION) {
+          body = failover
+                     ? "Your desktop C-Cord client disconnected. Switching to direct notifications until it returns."
+                     : "Your desktop C-Cord client disconnected. Staying in power-saving mode until it returns.";
+        } else {
+          body = failover
+                     ? "Lost connection to c-cord.org wake relay. Switching to direct notifications until it returns."
+                     : "Lost connection to c-cord.org wake relay. Staying in power-saving mode until it returns.";
+        }
+        bool shown = false;
+        if (!bg_or_unfocused && a->ui) {
+          char toast_msg[256];
+          snprintf(toast_msg, sizeof toast_msg, "%s: %s", title, body);
+          ccord_ui_show_toast(a->ui, toast_msg, 1u);
+          shown = true;
+        } else if (a->platform) {
+          shown = ccord_platform_notify(a->platform, title, body);
+        }
+        if (shown) {
+          a->last_drop_notified = (uint8_t)drop;
+          a->cloud_drop_notify_ms = bt_now;
+        }
+      }
+      if (failover && cloud_wake_on && notify_on && a->live && a->store &&
+          ccord_store_self_id(a->store) != CCORD_ID_NONE && a->session &&
+          ccord_session_state(a->session) != CCORD_CONN_FAILED &&
+          a->session_suspended && ccord_platform_is_mobile(a->platform)) {
+        if (ccord_platform_in_background(a->platform)) {
+          ccord_platform_hold_wake_lock(a->platform, 30000u);
+        }
+        ccord_error lerr;
+        if (a->network_online) {
+          (void)ccord_session_link_event(a->session, CCORD_LINK_ONLINE, &lerr);
+        }
+        a->session_suspended = false;
+        ccord_session_set_suspended(a->session, false);
+        (void)ccord_session_pump(a->session);
+      }
+    }
   }
   (void)ccord_bus_drain(a->bus);
 }
@@ -302,6 +364,36 @@ static void cloud_wake_lock_cb(void *ud, uint32_t duration_ms)
   if (a && a->platform) ccord_platform_set_cloud_wake_lock(a->platform, duration_ms);
 }
 
+static void cloud_wake_drop_cb(void *ud, ccord_cloud_drop_reason reason)
+{
+  (void)reason;
+  app *a = ud;
+  if (a && a->platform) {
+    if (ccord_platform_is_mobile(a->platform)) {
+      ccord_platform_hold_wake_lock(a->platform, 30000u);
+    }
+    ccord_platform_wake(a->platform);
+  }
+}
+
+static bool app_mobile_should_suspend(const app *a, bool voice_active, bool stream_active)
+{
+  if (!a || !a->session || !a->platform || !ccord_platform_is_mobile(a->platform)) return false;
+  if (!ccord_platform_in_background(a->platform)) return false;
+  if (a->cloud_wake_until_ms > 0u || voice_active || stream_active) return false;
+  bool cloud_wake_on = a->cloud && ccord_cloud_wake_active(a->cloud);
+  bool companion_on = a->cloud && ccord_cloud_companion_online(a->cloud);
+  if (cloud_wake_on) {
+    if (companion_on) return true;
+    if (!ccord_ui_pref_wake_failover()) return true;
+    bool notify_on = !a->ui || ccord_ui_notify_desktop_enabled(a->ui);
+    bool session_ok = a->live && a->store && ccord_store_self_id(a->store) != CCORD_ID_NONE &&
+                      ccord_session_state(a->session) != CCORD_CONN_FAILED;
+    return !(a->keep_alive_gateway || (notify_on && session_ok));
+  }
+  return !a->keep_alive_gateway;
+}
+
 static void platform_cloud_alarm_cb(void *ud)
 {
   app *a = ud;
@@ -318,6 +410,8 @@ static void app_platform_link_cb(void *ud, ccord_link_event ev)
 {
   app *a = ud;
   if (!a) return;
+  if (ev == CCORD_LINK_OFFLINE) a->network_online = false;
+  else if (ev == CCORD_LINK_ONLINE || ev == CCORD_LINK_CHANGED) a->network_online = true;
   if (a->session) {
     ccord_error err;
     ccord_status st = ccord_session_link_event(a->session, ev, &err);
@@ -474,7 +568,7 @@ static void run_interactive(app *a)
             uint32_t cap_to = app_captcha_next_wait_ms(a, now_u);
             if (cap_to < wait_timeout) wait_timeout = cap_to;
           }
-          if (a->cloud && ccord_cloud_has_pending_wake(a->cloud)) {
+          if (a->cloud && (ccord_cloud_has_pending_wake(a->cloud) || ccord_cloud_has_pending_drop(a->cloud))) {
             wait_timeout = 0u;
           } else if (a->cloud_wake_until_ms > 0u) {
             uint64_t bt_now = app_boottime_ms(a);
@@ -603,8 +697,7 @@ static void run_interactive(app *a)
           a->resume_link_probe = false;
           app_set_background_state(a, true);
           if (a->session && ccord_platform_is_mobile(a->platform) &&
-              (!a->keep_alive_gateway || (a->cloud && ccord_cloud_companion_online(a->cloud))) &&
-              a->cloud_wake_until_ms == 0u && !vstate.active && !stream_active) {
+              app_mobile_should_suspend(a, vstate.active, stream_active)) {
             a->session_suspended = true;
             ccord_session_set_suspended(a->session, true);
           }
@@ -860,13 +953,19 @@ static void run_interactive(app *a)
         uint64_t bt_now = app_boottime_ms(a);
         if (a->cloud_wake_until_ms > 0u && bt_now >= a->cloud_wake_until_ms) a->cloud_wake_until_ms = 0u;
         bool snow = a->store && k_app_media_ops.stream_active(a);
-        bool wake_burst = a->cloud_wake_until_ms > 0u;
-        bool companion_guard = a->cloud && ccord_cloud_companion_online(a->cloud) && !wake_burst;
-        bool want_suspend = ccord_platform_in_background(a->platform) && !wake_burst &&
-                            (!a->keep_alive_gateway || companion_guard) && !vnow.active && !snow;
+        bool want_suspend = app_mobile_should_suspend(a, vnow.active, snow);
         if (want_suspend != a->session_suspended) {
+          bool resuming_in_bg = !want_suspend && ccord_platform_in_background(a->platform);
+          if (resuming_in_bg) {
+            ccord_platform_hold_wake_lock(a->platform, 30000u);
+            if (a->network_online) {
+              ccord_error lerr;
+              (void)ccord_session_link_event(a->session, CCORD_LINK_ONLINE, &lerr);
+            }
+          }
           a->session_suspended = want_suspend;
           ccord_session_set_suspended(a->session, want_suspend);
+          if (resuming_in_bg) (void)ccord_session_pump(a->session);
         }
       }
     }
@@ -1133,7 +1232,7 @@ int main(int argc, char **argv)
     return 0;
   }
 
-  app a = {.opt = &opt, .boot_t0_ms = ccord_clock_ms()};
+  app a = {.opt = &opt, .boot_t0_ms = ccord_clock_ms(), .network_online = true};
   a.virtual_clock = opt.screenshot != nullptr || opt.verify_slice != nullptr;
   a.token_file = opt.token_file;
   ccord_theme *theme = ccord_calloc(1, sizeof *theme);
@@ -1397,7 +1496,8 @@ int main(int argc, char **argv)
       .disable_network = disable_cloud_net,
       .cbs = {.ud = &a, .open_url = cloud_open_url_cb, .toast = cloud_toast_cb,
               .wake_main = cloud_wake_main_cb, .wake_rx = cloud_wake_rx_cb,
-              .wake_alarm = cloud_wake_alarm_cb, .wake_lock = cloud_wake_lock_cb},
+              .wake_alarm = cloud_wake_alarm_cb, .wake_lock = cloud_wake_lock_cb,
+              .wake_drop = cloud_wake_drop_cb},
     };
     a.cloud = ccord_cloud_create(&ccfg);
     a.last_cloud_rev = UINT64_MAX;

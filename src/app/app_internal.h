@@ -164,6 +164,9 @@ typedef struct app {
   ccord_updater *updater;                   // native in-app updater (checks all platforms; self-updates AppImage, Windows, macOS)
   ccord_cloud *cloud;                       // c-cord.org account, GitHub claiming, plugin ratings/comments & Companion Wake
   uint64_t cloud_wake_until_ms;             // mobile wake-burst deadline after receiving a Desktop Companion wake ping
+  uint64_t cloud_drop_notify_ms;            // monotonic boottime ms of last Companion Wake drop notification
+  uint8_t last_drop_notified;               // last ccord_cloud_drop_reason notified in the current outage
+  bool network_online;                      // latest network reachability from platform link events
   uint64_t last_cloud_rev;                  // cached ccord_cloud state revision pushed to UI
   uint64_t last_social_rev;                 // cached ccord_cloud social revision pushed to UI
   ccord_id last_ring_call_ch;               // tracks incoming call channel to emit one Desktop Companion CALL wake
