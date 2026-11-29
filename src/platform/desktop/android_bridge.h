@@ -42,6 +42,8 @@ void ccord_android_set_keep_alive(bool active);
 void ccord_android_hold_wake_lock(uint32_t duration_ms);
 void ccord_android_schedule_cloud_wake_alarm(uint32_t delay_ms);
 void ccord_android_set_cloud_wake_lock(uint32_t duration_ms);
+void ccord_android_schedule_bg_alarm(uint32_t delay_ms);
+void ccord_android_set_bg_wake_lock(uint32_t duration_ms);
 void ccord_android_set_cloud_wake_callbacks(void (*alarm_fn)(void *), void (*probe_fn)(void *), void *ud);
 bool ccord_android_battery_unrestricted(void);
 bool ccord_android_request_battery_unrestricted(void);

@@ -15,13 +15,21 @@ import android.content.Intent
 class CCordWakeAlarmReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_CLOUD_WAKE_ALARM = "org.ccord.android.action.CLOUD_WAKE_ALARM"
+        const val ACTION_BG_GATEWAY_ALARM = "org.ccord.android.action.BG_GATEWAY_ALARM"
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != ACTION_CLOUD_WAKE_ALARM) return
-        CCordBridge.attachAppContext(context)
-        if (!CCordBridge.nativeReady) return
-        CCordBridge.setCloudWakeLock(context, 20_000L)
-        CCordBridge.nativeOnCloudWakeAlarm()
+        val action = intent?.action ?: return
+        if (action == ACTION_CLOUD_WAKE_ALARM) {
+            CCordBridge.attachAppContext(context)
+            if (!CCordBridge.nativeReady) return
+            CCordBridge.setCloudWakeLock(context, 20_000L)
+            CCordBridge.nativeOnCloudWakeAlarm()
+        } else if (action == ACTION_BG_GATEWAY_ALARM) {
+            CCordBridge.attachAppContext(context)
+            if (!CCordBridge.nativeReady) return
+            CCordBridge.setBgGatewayWakeLock(context, 15_000L)
+            CCordBridge.nativeWakeMainLoop()
+        }
     }
 }

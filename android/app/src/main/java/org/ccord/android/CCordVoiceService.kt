@@ -233,6 +233,8 @@ class CCordVoiceService : Service() {
                         // Device exited Deep Doze (or entered a maintenance window): probe/reconnect immediately.
                         CCordBridge.setCloudWakeLock(context, 15_000L)
                         CCordBridge.nativeOnCloudWakeProbe()
+                        CCordBridge.setBgGatewayWakeLock(context, 10_000L)
+                        CCordBridge.nativeWakeMainLoop()
                     }
                 }
             }
@@ -335,6 +337,8 @@ class CCordVoiceService : Service() {
         if (!shouldRun()) {
             CCordBridge.scheduleCloudWakeAlarm(0L)
             CCordBridge.setCloudWakeLock(this, 0L)
+            CCordBridge.scheduleBgGatewayAlarm(0L)
+            CCordBridge.setBgGatewayWakeLock(this, 0L)
         }
         serviceRunning = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

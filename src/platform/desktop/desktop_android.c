@@ -568,6 +568,32 @@ void ccord_android_set_cloud_wake_lock(uint32_t duration_ms)
   android_env_release(attached);
 }
 
+void ccord_android_schedule_bg_alarm(uint32_t delay_ms)
+{
+  bool attached = false;
+  JNIEnv *env = android_env(&attached);
+  jclass cls = bridge_class(env);
+  if (env && cls) {
+    jmethodID mid = (*env)->GetStaticMethodID(env, cls, "scheduleBgGatewayAlarm", "(J)V");
+    if (mid) (*env)->CallStaticVoidMethod(env, cls, mid, (jlong)delay_ms);
+    clear_exception(env);
+  }
+  android_env_release(attached);
+}
+
+void ccord_android_set_bg_wake_lock(uint32_t duration_ms)
+{
+  bool attached = false;
+  JNIEnv *env = android_env(&attached);
+  jclass cls = bridge_class(env);
+  if (env && cls) {
+    jmethodID mid = (*env)->GetStaticMethodID(env, cls, "setBgGatewayWakeLock", "(J)V");
+    if (mid) (*env)->CallStaticVoidMethod(env, cls, mid, (jlong)duration_ms);
+    clear_exception(env);
+  }
+  android_env_release(attached);
+}
+
 void ccord_android_set_cloud_wake_callbacks(void (*alarm_fn)(void *), void (*probe_fn)(void *), void *ud)
 {
   pthread_mutex_lock(&g_cloud_cb_mu);

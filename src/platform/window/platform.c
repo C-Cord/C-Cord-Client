@@ -487,6 +487,8 @@ void ccord_platform_destroy(ccord_platform *p)
   if (p->keep_alive_active) {
     ccord_android_set_keep_alive(false);
   }
+  ccord_android_schedule_bg_alarm(0u);
+  ccord_android_set_bg_wake_lock(0u);
   ccord_android_set_wake_fd(-1);
   ccord_android_register_platform(nullptr);
 #endif

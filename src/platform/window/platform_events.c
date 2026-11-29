@@ -425,6 +425,8 @@ static bool pop_lifecycle_event(ccord_platform *p, ccord_input_event *out)
     p->first_frame_notified = false;
 #if defined(__ANDROID__)
     p->focused = true;
+    ccord_android_schedule_bg_alarm(0u);
+    ccord_android_set_bg_wake_lock(0u);
 #endif
     memset(out, 0, sizeof *out);
     out->type = CCORD_IN_APP_FOREGROUND;
@@ -811,7 +813,23 @@ bool ccord_platform_wait_idle(ccord_platform *p, ccord_input_event *out, const c
           pfds[nfds++] = (struct pollfd){.fd = extra_fds[i], .events = POLLIN};
         }
       }
+#if defined(__ANDROID__)
+      uint32_t bg_alarm_ms = 0u;
+      if (timeout_ms != UINT32_MAX && timeout_ms >= 1000u) {
+        bg_alarm_ms = timeout_ms > 600000u ? 600000u : timeout_ms;
+        ccord_android_schedule_bg_alarm(bg_alarm_ms);
+      }
+      if (timeout_ms > 0u && timeout_ms < 1000u) {
+        ccord_android_set_bg_wake_lock(timeout_ms + 2000u);
+      } else if (timeout_ms >= 1000u) {
+        ccord_android_set_bg_wake_lock(0u);
+      }
+#endif
       int rc = poll(pfds, nfds, wait_ms);
+#if defined(__ANDROID__)
+      if (bg_alarm_ms > 0u) ccord_android_schedule_bg_alarm(0u);
+      ccord_android_set_bg_wake_lock(5000u);
+#endif
       if (rc > 0 && (pfds[0].revents & POLLIN) != 0) {
         while (read(p->wake_pipe[0], drain, sizeof drain) > 0) {}
       }

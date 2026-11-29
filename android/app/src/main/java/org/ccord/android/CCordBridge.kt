@@ -78,12 +78,16 @@ object CCordBridge {
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { _ -> }
 
     private const val WAKE_ALARM_REQ_CODE = 4202
+    private const val BG_GATEWAY_ALARM_REQ_CODE = 4203
 
     private val wakeBurstLockSync = Any()
     private var wakeBurstLock: PowerManager.WakeLock? = null
 
     private val cloudWakeLockSync = Any()
     private var cloudWakeLock: PowerManager.WakeLock? = null
+
+    private val bgGatewayLockSync = Any()
+    private var bgGatewayLock: PowerManager.WakeLock? = null
 
     fun attachAppContext(context: Context) {
         if (appContext == null) {
@@ -670,6 +674,75 @@ object CCordBridge {
             am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
         } catch (t: Throwable) {
             Log.w(TAG, "scheduleCloudWakeAlarm failed", t)
+        }
+    }
+
+    fun setBgGatewayWakeLock(ctx: Context, durationMs: Long) {
+        val appCtx = ctx.applicationContext
+        synchronized(bgGatewayLockSync) {
+            try {
+                if (durationMs <= 0L) {
+                    bgGatewayLock?.let { if (it.isHeld) it.release() }
+                    return
+                }
+                val clamped = durationMs.coerceIn(1_000L, 30_000L)
+                var wl = bgGatewayLock
+                if (wl == null) {
+                    val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                    wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "C-Cord:BgGateway").apply {
+                        setReferenceCounted(false)
+                    }
+                    bgGatewayLock = wl
+                }
+                wl.acquire(clamped)
+            } catch (t: Throwable) {
+                Log.w(TAG, "setBgGatewayWakeLock failed", t)
+            }
+        }
+    }
+
+    @JvmStatic
+    fun setBgGatewayWakeLock(durationMs: Long) {
+        val ctx = activityRef?.get()?.applicationContext ?: appContext ?: return
+        setBgGatewayWakeLock(ctx, durationMs)
+    }
+
+    @JvmStatic
+    fun scheduleBgGatewayAlarm(delayMs: Long) {
+        val ctx = activityRef?.get()?.applicationContext ?: appContext ?: return
+        try {
+            val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(ctx, CCordWakeAlarmReceiver::class.java).apply {
+                action = CCordWakeAlarmReceiver.ACTION_BG_GATEWAY_ALARM
+            }
+            val pi = PendingIntent.getBroadcast(
+                ctx,
+                BG_GATEWAY_ALARM_REQ_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (delayMs <= 0L) {
+                am.cancel(pi)
+                return
+            }
+            val clamped = delayMs.coerceIn(1_000L, 600_000L)
+            val triggerAt = SystemClock.elapsedRealtime() + clamped
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.canScheduleExactAlarms()
+            } else {
+                true
+            }
+            if (canExact) {
+                try {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                    return
+                } catch (_: SecurityException) {
+                    // Fall through to inexact allow-while-idle alarm if exact alarms were revoked.
+                }
+            }
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+        } catch (t: Throwable) {
+            Log.w(TAG, "scheduleBgGatewayAlarm failed", t)
         }
     }
 
