@@ -242,7 +242,13 @@ typedef struct fake_wake_srv {
   uint16_t port;
   atomic_bool stop;
   atomic_bool reject_next_ws;
+  atomic_bool reject_all_ws;
+  atomic_bool suppress_hello;
+  atomic_bool send_companion_offline;
+  atomic_bool send_companion_online;
+  atomic_bool drop_conn_now;
   atomic_int ws_conns;
+  atomic_int ws_closes;
   atomic_int ws_rejects;
   atomic_int hb_count;
   atomic_bool saw_pong;
@@ -296,7 +302,7 @@ static void fake_wake_thread(void *arg)
       continue;
     }
 
-    if (atomic_exchange(&s->reject_next_ws, false)) {
+    if (atomic_load(&s->reject_all_ws) || atomic_exchange(&s->reject_next_ws, false)) {
       static const char k503[] = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
       (void)ws_write_all(cfd, k503, sizeof k503 - 1u);
       atomic_fetch_add(&s->ws_rejects, 1);
@@ -331,14 +337,25 @@ static void fake_wake_thread(void *arg)
     if (hn <= 0 || !ws_write_all(cfd, hdr, (size_t)hn)) { close(cfd); continue; }
 
     int conn_idx = atomic_fetch_add(&s->ws_conns, 1);
-    static const char k_hello[] = "{\"op\":\"hello\",\"companion_online\":true}";
-    (void)ws_send_frame(cfd, 0x1u, k_hello, sizeof k_hello - 1u);
-    if (conn_idx == 0) {
-      // Send a WebSocket PING right after hello to verify PONG reply.
-      (void)ws_send_frame(cfd, 0x9u, "hi", 2u);
+    if (!atomic_load(&s->suppress_hello)) {
+      static const char k_hello[] = "{\"op\":\"hello\",\"companion_online\":true}";
+      (void)ws_send_frame(cfd, 0x1u, k_hello, sizeof k_hello - 1u);
+      if (conn_idx == 0) {
+        // Send a WebSocket PING right after hello to verify PONG reply.
+        (void)ws_send_frame(cfd, 0x9u, "hi", 2u);
+      }
     }
 
     while (!atomic_load(&s->stop)) {
+      if (atomic_exchange(&s->drop_conn_now, false)) break;
+      if (atomic_exchange(&s->send_companion_offline, false)) {
+        static const char k_co_off[] = "{\"op\":\"companion\",\"online\":false}";
+        if (!ws_send_frame(cfd, 0x1u, k_co_off, sizeof k_co_off - 1u)) break;
+      }
+      if (atomic_exchange(&s->send_companion_online, false)) {
+        static const char k_co_on[] = "{\"op\":\"companion\",\"online\":true}";
+        if (!ws_send_frame(cfd, 0x1u, k_co_on, sizeof k_co_on - 1u)) break;
+      }
       if (atomic_exchange(&s->send_wake_now, false)) {
         static const char k_wake[] = "{\"op\":\"wake\",\"k\":\"call\"}";
         if (!ws_send_frame(cfd, 0x1u, k_wake, sizeof k_wake - 1u)) break;
@@ -361,6 +378,7 @@ static void fake_wake_thread(void *arg)
       }
     }
     close(cfd);
+    atomic_fetch_add(&s->ws_closes, 1);
   }
 }
 
@@ -373,6 +391,8 @@ typedef struct wake_hook_rec {
   atomic_int lock_release_calls;
   atomic_int wake_rx_calls;
   atomic_int last_rx_kind;
+  atomic_int wake_drop_calls;
+  atomic_int last_drop_reason;
 } wake_hook_rec;
 
 static void rec_wake_rx(void *ud, ccord_wake_kind kind)
@@ -396,6 +416,51 @@ static void rec_wake_lock(void *ud, uint32_t duration_ms)
   atomic_store(&r->last_lock_ms, duration_ms);
   if (duration_ms > 0) atomic_fetch_add(&r->lock_acquire_calls, 1);
   else atomic_fetch_add(&r->lock_release_calls, 1);
+}
+
+static void rec_wake_drop(void *ud, ccord_cloud_drop_reason reason)
+{
+  wake_hook_rec *r = ud;
+  atomic_store(&r->last_drop_reason, (int)reason);
+  atomic_fetch_add(&r->wake_drop_calls, 1);
+}
+
+static bool pred_companion_offline_drop(void *ud)
+{
+  void **args = ud;
+  ccord_cloud *c = args[0];
+  wake_hook_rec *r = args[1];
+  return !ccord_cloud_companion_online(c) && ccord_cloud_has_pending_drop(c) &&
+         atomic_load(&r->wake_drop_calls) >= 1;
+}
+
+static bool pred_companion_online_only(void *ud)
+{
+  return ccord_cloud_companion_online((ccord_cloud *)ud);
+}
+
+static bool pred_ws_conns_ge(void *ud)
+{
+  void **args = ud;
+  fake_wake_srv *s = args[0];
+  int target = *(int *)args[1];
+  return atomic_load(&s->ws_conns) >= target;
+}
+
+static bool pred_ws_closes_ge(void *ud)
+{
+  void **args = ud;
+  fake_wake_srv *s = args[0];
+  int target = *(int *)args[1];
+  return atomic_load(&s->ws_closes) >= target;
+}
+
+static bool pred_ws_rejects_ge(void *ud)
+{
+  void **args = ud;
+  fake_wake_srv *s = args[0];
+  int target = *(int *)args[1];
+  return atomic_load(&s->ws_rejects) >= target;
 }
 
 static bool wait_until_true(bool (*pred)(void *), void *ud, uint64_t timeout_ms)
@@ -547,6 +612,124 @@ static void test_mobile_wake_ws_alarms_locks_and_recovery(void)
   remove(acct_path);
   rmdir(dir);
 }
+
+static void test_mobile_wake_drop_and_hello_gate(void)
+{
+  int lfd = socket(AF_INET, SOCK_STREAM, 0);
+  CT_CHECK(lfd >= 0);
+  if (lfd < 0) return;
+  int one = 1;
+  (void)setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  struct sockaddr_in addr = {0};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = 0;
+  socklen_t alen = sizeof addr;
+  CT_CHECK(bind(lfd, (struct sockaddr *)&addr, alen) == 0);
+  CT_CHECK(getsockname(lfd, (struct sockaddr *)&addr, &alen) == 0);
+  CT_CHECK(listen(lfd, 8) == 0);
+
+  fake_wake_srv srv = {.lfd = lfd, .port = ntohs(addr.sin_port)};
+  srv.th = ccord_thread_create(fake_wake_thread, &srv);
+  CT_CHECK(srv.th != nullptr);
+
+  char dir[128], acct_path[192], base_url[64];
+  snprintf(dir, sizeof dir, "/tmp/ccord_cloud_drop_test_%ld", (long)getpid());
+  (void)mkdir(dir, 0700);
+  snprintf(acct_path, sizeof acct_path, "%s/ccord-account.json", dir);
+  FILE *fp = fopen(acct_path, "wb");
+  CT_CHECK(fp != nullptr);
+  if (fp) {
+    fputs("{\"schema\":1,\"token\":\"test_dev_tok\",\"wake_enabled\":true}", fp);
+    fclose(fp);
+    CT_CHECK(chmod(acct_path, 0600) == 0);
+  }
+  snprintf(base_url, sizeof base_url, "http://127.0.0.1:%u", (unsigned)srv.port);
+
+  wake_hook_rec rec = {0};
+  ccord_cloud_config cfg = {
+    .data_dir = dir,
+    .account_base_url = base_url,
+    .is_mobile = true,
+    .disable_network = false,
+    .cbs = {
+      .ud = &rec,
+      .wake_rx = rec_wake_rx,
+      .wake_alarm = rec_wake_alarm,
+      .wake_lock = rec_wake_lock,
+      .wake_drop = rec_wake_drop,
+    },
+  };
+  ccord_cloud *c = ccord_cloud_create(&cfg);
+  CT_CHECK(c != nullptr);
+
+  // 1. Connect + hello (companion_online=true).
+  CT_CHECK(wait_until_true(pred_companion_online_only, c, 5000));
+  CT_CHECK(!ccord_cloud_has_pending_drop(c));
+
+  // 2. Desktop companion drops -> companion_online=false + DROP_COMPANION queued & callback fired.
+  void *a_cdrop[2] = {c, &rec};
+  atomic_store(&srv.send_companion_offline, true);
+  CT_CHECK(wait_until_true(pred_companion_offline_drop, a_cdrop, 4000));
+  CT_CHECK(atomic_load(&rec.last_drop_reason) == (int)CCORD_CLOUD_DROP_COMPANION);
+  ccord_cloud_drop_reason dr = CCORD_CLOUD_DROP_NONE;
+  CT_CHECK(ccord_cloud_pop_drop(c, &dr) && dr == CCORD_CLOUD_DROP_COMPANION);
+  CT_CHECK(!ccord_cloud_has_pending_drop(c));
+
+  // 3. Companion returns online.
+  atomic_store(&srv.send_companion_online, true);
+  CT_CHECK(wait_until_true(pred_companion_online_only, c, 4000));
+
+  // 4. c-cord.org server drops + rejects retry -> DROP_SERVER emitted once, no duplicate on 503 retry.
+  int drops_before = atomic_load(&rec.wake_drop_calls);
+  atomic_store(&srv.reject_all_ws, true);
+  atomic_store(&srv.drop_conn_now, true);
+  CT_CHECK(wait_until_true(pred_companion_offline_drop, a_cdrop, 4000));
+  CT_CHECK(atomic_load(&rec.last_drop_reason) == (int)CCORD_CLOUD_DROP_SERVER);
+  CT_CHECK(ccord_cloud_pop_drop(c, &dr) && dr == CCORD_CLOUD_DROP_SERVER);
+  int target_reject = atomic_load(&srv.ws_rejects) + 1;
+  void *a_rej[2] = {&srv, &target_reject};
+  ccord_cloud_on_wake_alarm(c);
+  CT_CHECK(wait_until_true(pred_ws_rejects_ge, a_rej, 4000));
+  CT_CHECK(atomic_load(&rec.wake_drop_calls) == drops_before + 1);
+  CT_CHECK(!ccord_cloud_has_pending_drop(c));
+
+  // 5. Reconnect online, then intentional disable emits NO drop.
+  atomic_store(&srv.reject_all_ws, false);
+  ccord_cloud_on_wake_alarm(c);
+  CT_CHECK(wait_until_true(pred_companion_online_only, c, 4000));
+  drops_before = atomic_load(&rec.wake_drop_calls);
+  ccord_cloud_set_wake_enabled(c, false);
+  ccord_sleep_ms(120);
+  CT_CHECK(!ccord_cloud_has_pending_drop(c));
+  CT_CHECK(atomic_load(&rec.wake_drop_calls) == drops_before);
+
+  // 6. 101 Switching Protocols without "hello" must NOT mark wake_connected=true or emit DROP_SERVER on close.
+  atomic_store(&srv.suppress_hello, true);
+  int target_conn = atomic_load(&srv.ws_conns) + 1;
+  void *a_conn[2] = {&srv, &target_conn};
+  ccord_cloud_set_wake_enabled(c, true);
+  CT_CHECK(wait_until_true(pred_ws_conns_ge, a_conn, 4000));
+  ccord_sleep_ms(120);
+  ccord_cloud_state st = {0};
+  ccord_cloud_get_state(c, &st);
+  CT_CHECK(!st.wake_connected);
+  CT_CHECK(!st.companion_online);
+  int target_close = atomic_load(&srv.ws_closes) + 1;
+  void *a_cls[2] = {&srv, &target_close};
+  atomic_store(&srv.drop_conn_now, true);
+  CT_CHECK(wait_until_true(pred_ws_closes_ge, a_cls, 4000));
+  ccord_sleep_ms(80);
+  CT_CHECK(!ccord_cloud_has_pending_drop(c));
+  CT_CHECK(atomic_load(&rec.wake_drop_calls) == drops_before);
+
+  ccord_cloud_destroy(c);
+  atomic_store(&srv.stop, true);
+  ccord_thread_join(srv.th);
+  close(lfd);
+  remove(acct_path);
+  rmdir(dir);
+}
 #endif
 
 int main(void)
@@ -557,6 +740,7 @@ int main(void)
   test_offline_lifecycle();
 #if !defined(_WIN32) && defined(CCORD_CLOUD_TEST_LIVE)
   test_mobile_wake_ws_alarms_locks_and_recovery();
+  test_mobile_wake_drop_and_hello_gate();
 #endif
   return CT_RESULT("ccord_cloud");
 }

@@ -25,6 +25,12 @@ typedef enum ccord_wake_kind : uint8_t {
   CCORD_WAKE_CALL = 2,
 } ccord_wake_kind;
 
+typedef enum ccord_cloud_drop_reason : uint8_t {
+  CCORD_CLOUD_DROP_NONE      = 0,
+  CCORD_CLOUD_DROP_COMPANION = 1, // Desktop companion went offline while c-cord.org is connected
+  CCORD_CLOUD_DROP_SERVER    = 2, // c-cord.org wake relay lost connection / failed to reconnect
+} ccord_cloud_drop_reason;
+
 typedef struct ccord_cloud_device_info {
   char id[48];
   char name[65];
@@ -141,6 +147,10 @@ typedef struct ccord_cloud_cbs {
   // Optional thread-safe hook to acquire/release a short wake lock while the wake WebSocket is
   // connecting, sending a heartbeat, or awaiting an ACK/hello frame. duration_ms == 0 releases it.
   void (*wake_lock)(void *ud, uint32_t duration_ms);
+  // Optional thread-safe hook invoked immediately on wake_thread when a previously active
+  // mobile Companion Wake server or desktop companion drops out (e.g. acquire a timed Android
+  // PARTIAL_WAKE_LOCK before wake_thread releases its own I/O lock and enters backoff).
+  void (*wake_drop)(void *ud, ccord_cloud_drop_reason reason);
 } ccord_cloud_cbs;
 
 typedef struct ccord_cloud_config {
@@ -192,6 +202,8 @@ void ccord_cloud_delete_comment(ccord_cloud *c, const char *plugin_id, int64_t c
 void ccord_cloud_emit_wake(ccord_cloud *c, ccord_wake_kind kind);
 bool ccord_cloud_pop_wake(ccord_cloud *c, ccord_wake_kind *out_kind);
 bool ccord_cloud_has_pending_wake(const ccord_cloud *c);
+bool ccord_cloud_pop_drop(ccord_cloud *c, ccord_cloud_drop_reason *out_reason);
+bool ccord_cloud_has_pending_drop(const ccord_cloud *c);
 bool ccord_cloud_companion_online(const ccord_cloud *c);
 // True when signed in with Companion Wake enabled (so mobile keeps the foreground service alive).
 bool ccord_cloud_wake_active(const ccord_cloud *c);

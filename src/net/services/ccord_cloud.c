@@ -121,6 +121,7 @@ struct ccord_cloud {
   // Incoming wake events (mobile) & outgoing wake signal (desktop)
   ccord_wake_kind rx_wakes[CLOUD_WAKE_QUEUE_CAP];
   size_t rx_wake_count;
+  ccord_cloud_drop_reason pending_drop;
   ccord_wake_kind tx_wake_pending;
   bool wake_hb_now;
   bool wake_reconnect_now;
@@ -939,6 +940,9 @@ static void exec_refresh_me(ccord_cloud *c)
   if (ok && hr.status_code == 200 && hr.body && hr.body_len > 0) {
     bool was_authed = c->state.authenticated;
     (void)ccord_cloud_parse_me_json((const char *)hr.body, hr.body_len, &c->state);
+    if (c->is_mobile && !c->state.wake_connected) {
+      c->state.companion_online = false;
+    }
     if (was_authed && !c->state.authenticated) {
       // Device token was revoked remotely -> clear persisted credentials.
       cloud_wipe(c->device_token, sizeof c->device_token);
@@ -1493,6 +1497,7 @@ static bool handle_wake_frame(ccord_cloud *c, const char *msg, size_t len)
   bool should_wake_main = false;
   bool valid_op = false;
   ccord_wake_kind rx_wake_kind = CCORD_WAKE_NONE;
+  ccord_cloud_drop_reason drop_reason = CCORD_CLOUD_DROP_NONE;
   ccord_mutex_lock(c->mu);
   if (strcmp(op, "hello") == 0 || strcmp(op, "ack") == 0) {
     valid_op = true;
@@ -1501,6 +1506,12 @@ static bool handle_wake_frame(ccord_cloud *c, const char *msg, size_t len)
     bool online = co ? ccord_json_bool(co, false)
                      : (strcmp(op, "hello") == 0 ? false : c->state.companion_online);
     if (online != c->state.companion_online) {
+      if (c->is_mobile && c->state.wake_enabled && c->state.companion_online && !online) {
+        drop_reason = CCORD_CLOUD_DROP_COMPANION;
+        c->pending_drop = CCORD_CLOUD_DROP_COMPANION;
+      } else if (online) {
+        c->pending_drop = CCORD_CLOUD_DROP_NONE;
+      }
       c->state.companion_online = online;
       c->state.revision++;
       should_wake_main = true;
@@ -1510,6 +1521,12 @@ static bool handle_wake_frame(ccord_cloud *c, const char *msg, size_t len)
     valid_op = true;
     bool online = ccord_json_bool(ccord_json_get(root, "online"), false);
     if (online != c->state.companion_online) {
+      if (c->is_mobile && c->state.wake_enabled && c->state.companion_online && !online) {
+        drop_reason = CCORD_CLOUD_DROP_COMPANION;
+        c->pending_drop = CCORD_CLOUD_DROP_COMPANION;
+      } else if (online) {
+        c->pending_drop = CCORD_CLOUD_DROP_NONE;
+      }
       c->state.companion_online = online;
       c->state.revision++;
       should_wake_main = true;
@@ -1529,8 +1546,19 @@ static bool handle_wake_frame(ccord_cloud *c, const char *msg, size_t len)
   } else if (op[0] != '\0') {
     valid_op = true;
   }
+  if (valid_op && !c->state.wake_connected) {
+    c->state.wake_connected = true;
+    if (c->pending_drop == CCORD_CLOUD_DROP_SERVER) {
+      c->pending_drop = CCORD_CLOUD_DROP_NONE;
+    }
+    c->state.revision++;
+    should_wake_main = true;
+  }
   ccord_mutex_unlock(c->mu);
   ccord_arena_free(&arena);
+  if (drop_reason != CCORD_CLOUD_DROP_NONE && c->cbs.wake_drop) {
+    c->cbs.wake_drop(c->cbs.ud, drop_reason);
+  }
   if (rx_wake_kind != CCORD_WAKE_NONE && c->cbs.wake_rx) c->cbs.wake_rx(c->cbs.ud, rx_wake_kind);
   if (should_wake_main) cloud_wake_main(c);
   return valid_op;
@@ -1547,6 +1575,7 @@ static void cloud_wake_fn(void *arg)
     bool notify_disconnected = false;
     ccord_mutex_lock(c->mu);
     if (!c->stop && (!c->state.authenticated || !c->state.wake_enabled || !c->device_token[0])) {
+      c->pending_drop = CCORD_CLOUD_DROP_NONE;
       if (c->state.wake_connected || (c->is_mobile && c->state.companion_online)) {
         c->state.wake_connected = false;
         if (c->is_mobile) c->state.companion_online = false;
@@ -1562,6 +1591,7 @@ static void cloud_wake_fn(void *arg)
     while (!c->stop && (!c->state.authenticated || !c->state.wake_enabled || !c->device_token[0])) {
       c->state.wake_connected = false;
       if (c->is_mobile) c->state.companion_online = false;
+      c->pending_drop = CCORD_CLOUD_DROP_NONE;
       ccord_cond_wait(c->wake_cv, c->mu);
     }
     if (c->stop) {
@@ -1589,11 +1619,15 @@ static void cloud_wake_fn(void *arg)
     if (!ws) {
       CCORD_LOG_W("cloud: wake ws connect failed (%s); retry in %u ms", err_buf, backoff_ms);
       ccord_mutex_lock(c->mu);
-      bool changed = c->state.wake_connected || (c->is_mobile && c->state.companion_online);
+      bool was_wake_connected = c->state.wake_connected;
+      bool changed = was_wake_connected || (c->is_mobile && c->state.companion_online);
+      bool drop_srv = c->is_mobile && was_wake_connected && c->state.authenticated && c->state.wake_enabled;
       c->state.wake_connected = false;
       if (c->is_mobile) c->state.companion_online = false;
+      if (drop_srv) c->pending_drop = CCORD_CLOUD_DROP_SERVER;
       if (changed) c->state.revision++;
       ccord_mutex_unlock(c->mu);
+      if (drop_srv && c->cbs.wake_drop) c->cbs.wake_drop(c->cbs.ud, CCORD_CLOUD_DROP_SERVER);
       if (changed) cloud_wake_main(c);
 
       bool fast = false;
@@ -1604,12 +1638,6 @@ static void cloud_wake_fn(void *arg)
     }
 
     CCORD_LOG_I("cloud: wake ws connected (%s)", c->is_mobile ? "mobile" : "companion");
-    backoff_ms = 2000;
-    ccord_mutex_lock(c->mu);
-    c->state.wake_connected = true;
-    c->state.revision++;
-    ccord_mutex_unlock(c->mu);
-    cloud_wake_main(c);
 
     const uint64_t hb_interval_ms = c->is_mobile ? CLOUD_WAKE_HB_MOBILE_MS : CLOUD_WAKE_HB_DESKTOP_MS;
     const uint64_t connected_at_ms = cloud_now_ms();
@@ -1754,7 +1782,10 @@ static void cloud_wake_fn(void *arg)
         rx_buf[n] = '\0';
         if (handle_wake_frame(c, (const char *)rx_buf, (size_t)n)) {
           last_rx_ms = cloud_now_ms();
-          awaiting_hello = false;
+          if (awaiting_hello) {
+            backoff_ms = 2000;
+            awaiting_hello = false;
+          }
           hb_awaiting_ack = false;
           unacked_tx_wake = CCORD_WAKE_NONE;
           next_hb = last_rx_ms + hb_interval_ms;
@@ -1764,8 +1795,8 @@ static void cloud_wake_fn(void *arg)
 
     ccord_ws_client_close(ws, 1000, "closing");
 
-    // Clean drop after a stable connection (>10 s): try one immediate reconnect before backoff.
-    if (!fast_reconnect && keep_running && connected_at_ms > 0 &&
+    // Clean drop after a stable connection (>10 s) once hello arrived: try one immediate reconnect before backoff.
+    if (!fast_reconnect && keep_running && !awaiting_hello && connected_at_ms > 0 &&
         cloud_now_ms() >= connected_at_ms + 10000ULL) {
       fast_reconnect = true;
     }
@@ -1778,13 +1809,24 @@ static void cloud_wake_fn(void *arg)
     }
     keep_running = !c->stop && c->state.authenticated && c->state.wake_enabled && c->device_token[0] != '\0';
     bool changed = false;
-    if (!keep_running || !fast_reconnect) {
+    bool drop_srv = false;
+    if (!keep_running) {
+      c->pending_drop = CCORD_CLOUD_DROP_NONE;
       changed = c->state.wake_connected || (c->is_mobile && c->state.companion_online);
       c->state.wake_connected = false;
+      if (c->is_mobile) c->state.companion_online = false;
+      if (changed) c->state.revision++;
+    } else if (!fast_reconnect) {
+      bool was_wake_connected = c->state.wake_connected;
+      changed = was_wake_connected || (c->is_mobile && c->state.companion_online);
+      drop_srv = c->is_mobile && was_wake_connected;
+      c->state.wake_connected = false;
       if (c->is_mobile) c->state.companion_online = false; // fail safe to standalone if socket drops
+      if (drop_srv) c->pending_drop = CCORD_CLOUD_DROP_SERVER;
       if (changed) c->state.revision++;
     }
     ccord_mutex_unlock(c->mu);
+    if (drop_srv && c->cbs.wake_drop) c->cbs.wake_drop(c->cbs.ud, CCORD_CLOUD_DROP_SERVER);
     if (changed) cloud_wake_main(c);
 
     if (keep_running && !fast_reconnect) {
@@ -2296,6 +2338,27 @@ bool ccord_cloud_has_pending_wake(const ccord_cloud *c)
   if (!c) return false;
   ccord_mutex_lock(c->mu);
   bool have = c->rx_wake_count > 0;
+  ccord_mutex_unlock(c->mu);
+  return have;
+}
+
+bool ccord_cloud_pop_drop(ccord_cloud *c, ccord_cloud_drop_reason *out_reason)
+{
+  if (out_reason) *out_reason = CCORD_CLOUD_DROP_NONE;
+  if (!c) return false;
+  ccord_mutex_lock(c->mu);
+  ccord_cloud_drop_reason r = c->pending_drop;
+  c->pending_drop = CCORD_CLOUD_DROP_NONE;
+  ccord_mutex_unlock(c->mu);
+  if (out_reason) *out_reason = r;
+  return r != CCORD_CLOUD_DROP_NONE;
+}
+
+bool ccord_cloud_has_pending_drop(const ccord_cloud *c)
+{
+  if (!c) return false;
+  ccord_mutex_lock(c->mu);
+  bool have = c->pending_drop != CCORD_CLOUD_DROP_NONE;
   ccord_mutex_unlock(c->mu);
   return have;
 }
