@@ -126,6 +126,14 @@ static void acct_mask_phone(const char *phone, char *out, size_t cap)
   snprintf(out, cap, "••••••%s", phone + len - 4);
 }
 
+static float acct_pill_width(const ccord_ui *ui, ccord_renderer *r, const char *text)
+{
+  if (!text || !text[0]) return 0.0f;
+  uis_tokens tk = uis_tokens_of(ui);
+  ccord_text_style ps = ui_style(ui, CCORD_FONT_BOLD, tk.fs_overline, COL(text_header));
+  return ccord_text_measure(r, text, strlen(text), &ps, 0.0f).x + 14.0f;
+}
+
 static void acct_draw_pill(ccord_ui *ui, ccord_renderer *r, float x, float y, const char *text,
                            ccord_color fg, ccord_color bg, float *out_w)
 {
@@ -527,6 +535,133 @@ static ccord_color standing_tier_color(const ccord_ui *ui, ccord_account_standin
   }
 }
 
+typedef struct detail_row_btn {
+  const char *lbl;
+  acct_hit_kind kind;
+  bool disabled;
+  ccord_rect rel;
+} detail_row_btn;
+
+typedef struct detail_row_plan {
+  bool stack;
+  bool pill_inline;
+  float row_h;
+  float bh;
+  float lbl_y_off;
+  float pill_x_off;
+  float pill_y_off;
+  float val_y_off;
+  float avail;
+  float pill_w;
+  detail_row_btn btns[3];
+  int nbtns;
+} detail_row_plan;
+
+static detail_row_plan plan_detail_row(ccord_ui *ui, ccord_renderer *r, float w,
+                                       const char *label, const char *value, const char *pill_txt,
+                                       const char *b1_lbl, acct_hit_kind b1_kind, bool b1_disabled,
+                                       const char *b2_lbl, acct_hit_kind b2_kind, bool b2_disabled,
+                                       const char *b3_lbl, acct_hit_kind b3_kind, bool b3_disabled)
+{
+  detail_row_plan p = {0};
+  uis_tokens tk = uis_tokens_of(ui);
+  ccord_text_style ls = ui_style(ui, CCORD_FONT_BOLD, tk.fs_overline, COL(text_muted));
+  ccord_text_style vs = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_body, COL(text_normal));
+
+  p.bh = uis_btn_h_for(ui, UIS_H_BTN_SM);
+  const char *lbls[3] = {b1_lbl, b2_lbl, b3_lbl};
+  acct_hit_kind kinds[3] = {b1_kind, b2_kind, b3_kind};
+  bool dis[3] = {b1_disabled, b2_disabled, b3_disabled};
+  float raw_w[3] = {0};
+  float btns_w = 0.0f;
+  for (int i = 0; i < 3; i++) {
+    if (!lbls[i]) continue;
+    raw_w[p.nbtns] = fmaxf(uis_label_width(ui, r, lbls[i]), 58.0f);
+    if (p.nbtns > 0) btns_w += UIS_SP_2;
+    btns_w += raw_w[p.nbtns];
+    p.btns[p.nbtns].lbl = lbls[i];
+    p.btns[p.nbtns].kind = kinds[i];
+    p.btns[p.nbtns].disabled = dis[i];
+    p.nbtns++;
+  }
+
+  float label_w = (label && label[0]) ? ccord_text_measure(r, label, strlen(label), &ls, 0.0f).x : 0.0f;
+  p.pill_w = acct_pill_width(ui, r, pill_txt);
+  float hdr_w = label_w + (p.pill_w > 0.0f ? 8.0f + p.pill_w : 0.0f);
+
+  p.stack = ((ui->mobile_layout || w < 440.0f) &&
+             (p.nbtns >= 2 || (btns_w > 0.0f && btns_w + fmaxf(hdr_w, 130.0f) + UIS_SP_3 > w))) ||
+            (btns_w > 0.0f && btns_w + UIS_SP_3 + 80.0f > w);
+
+  if (!p.stack) {
+    p.row_h = ui->mobile_layout ? 64.0f : 52.0f;
+    float btn_right = w;
+    float by = (p.row_h - p.bh) * 0.5f;
+    for (int i = p.nbtns - 1; i >= 0; i--) {
+      float bw = fminf(raw_w[i], fmaxf(btn_right, 0.0f));
+      btn_right -= bw;
+      p.btns[i].rel = (ccord_rect){btn_right, by, bw, p.bh};
+      btn_right -= UIS_SP_2;
+    }
+    p.avail = fmaxf(btn_right - UIS_SP_2, 0.0f);
+    p.lbl_y_off = ui->mobile_layout ? 10.0f : 6.0f;
+    p.pill_y_off = ui->mobile_layout ? 7.0f : 3.0f;
+    p.pill_inline = (p.pill_w > 0.0f);
+    p.val_y_off = ui->mobile_layout ? 30.0f : 25.0f;
+    return p;
+  }
+
+  p.avail = w;
+  p.lbl_y_off = 10.0f;
+  float lbl_lh = ui_line_h(ui, ls.size);
+  if (p.pill_w > 0.0f && label_w + 8.0f + p.pill_w <= w) {
+    p.pill_inline = true;
+    p.pill_x_off = label_w + 8.0f;
+    p.pill_y_off = 7.0f;
+    p.val_y_off = fmaxf(p.lbl_y_off + lbl_lh, 25.0f) + 6.0f;
+  } else if (p.pill_w > 0.0f) {
+    p.pill_inline = false;
+    p.pill_x_off = 0.0f;
+    p.pill_y_off = p.lbl_y_off + lbl_lh + 4.0f;
+    p.val_y_off = p.pill_y_off + 18.0f + 6.0f;
+  } else {
+    p.val_y_off = p.lbl_y_off + lbl_lh + 4.0f;
+  }
+
+  const char *vstr = value ? value : "";
+  float val_h = ccord_text_measure(r, vstr, strlen(vstr), &vs, fmaxf(w, 40.0f)).y;
+  float min_vh = ui_line_h(ui, vs.size);
+  if (val_h < min_vh) val_h = min_vh;
+
+  if (p.nbtns > 0) {
+    float bx = 0.0f;
+    float by = p.val_y_off + val_h + 10.0f;
+    for (int i = 0; i < p.nbtns; i++) {
+      float bw = fminf(raw_w[i], fmaxf(w, 40.0f));
+      if (bx > 0.0f && bx + bw > w + 0.5f) {
+        bx = 0.0f;
+        by += p.bh + UIS_SP_2;
+      }
+      p.btns[i].rel = (ccord_rect){bx, by, bw, p.bh};
+      bx += bw + UIS_SP_2;
+    }
+    p.row_h = by + p.bh + 12.0f;
+  } else {
+    p.row_h = p.val_y_off + val_h + 12.0f;
+  }
+  return p;
+}
+
+static float measure_detail_row(ccord_ui *ui, ccord_renderer *r, float w,
+                                const char *label, const char *value, const char *pill_txt,
+                                const char *b1_lbl, acct_hit_kind b1_kind, bool b1_disabled,
+                                const char *b2_lbl, acct_hit_kind b2_kind, bool b2_disabled,
+                                const char *b3_lbl, acct_hit_kind b3_kind, bool b3_disabled)
+{
+  return plan_detail_row(ui, r, w, label, value, pill_txt, b1_lbl, b1_kind, b1_disabled,
+                         b2_lbl, b2_kind, b2_disabled, b3_lbl, b3_kind, b3_disabled).row_h;
+}
+
 static float draw_detail_row(ccord_ui *ui, ccord_renderer *r, float x, float y, float w,
                              const char *label, const char *value,
                              const char *pill_txt, ccord_color pill_fg,
@@ -537,53 +672,37 @@ static float draw_detail_row(ccord_ui *ui, ccord_renderer *r, float x, float y, 
   uis_tokens tk = uis_tokens_of(ui);
   ccord_text_style ls = ui_style(ui, CCORD_FONT_BOLD, tk.fs_overline, COL(text_muted));
   ccord_text_style vs = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_body, COL(text_normal));
+  detail_row_plan p = plan_detail_row(ui, r, w, label, value, pill_txt, b1_lbl, b1_kind, b1_disabled,
+                                      b2_lbl, b2_kind, b2_disabled, b3_lbl, b3_kind, b3_disabled);
+  uis_btn_size bsz = uis_btn_size_for_h(ui, p.bh);
 
-  float bh = uis_btn_h_for(ui, UIS_H_BTN_SM);
-  float row_h = ui->mobile_layout ? 64.0f : 52.0f;
-  float btn_right = x + w;
-  float by = y + (row_h - bh) * 0.5f;
-  uis_btn_size bsz = ui->mobile_layout ? UIS_BTN_S_MD : UIS_BTN_S_SM;
-
-  // Draw up to 3 right-aligned compact buttons (b3 rightmost, then b2, then b1)
-  if (b3_lbl) {
-    float bw = fmaxf(uis_label_width(ui, r, b3_lbl), 58.0f);
-    btn_right -= bw;
-    ccord_rect rc = {btn_right, by, bw, bh};
-    uis_button(ui, r, rc, b3_lbl, UIS_BTN_SECONDARY, bsz,
-               (uis_state){.hover = !b3_disabled && ui_in_rect(ui->mx, ui->my, rc), .disabled = b3_disabled},
-               "adr", (uint64_t)b3_kind);
-    if (!b3_disabled) acct_add_hit(b3_kind, 0, nullptr, rc);
-    btn_right -= UIS_SP_2;
-  }
-  if (b2_lbl) {
-    float bw = fmaxf(uis_label_width(ui, r, b2_lbl), 58.0f);
-    btn_right -= bw;
-    ccord_rect rc = {btn_right, by, bw, bh};
-    uis_button(ui, r, rc, b2_lbl, UIS_BTN_SECONDARY, bsz,
-               (uis_state){.hover = !b2_disabled && ui_in_rect(ui->mx, ui->my, rc), .disabled = b2_disabled},
-               "adr", (uint64_t)b2_kind);
-    if (!b2_disabled) acct_add_hit(b2_kind, 0, nullptr, rc);
-    btn_right -= UIS_SP_2;
-  }
-  if (b1_lbl) {
-    float bw = fmaxf(uis_label_width(ui, r, b1_lbl), 58.0f);
-    btn_right -= bw;
-    ccord_rect rc = {btn_right, by, bw, bh};
-    uis_button(ui, r, rc, b1_lbl, UIS_BTN_SECONDARY, bsz,
-               (uis_state){.hover = !b1_disabled && ui_in_rect(ui->mx, ui->my, rc), .disabled = b1_disabled},
-               "adr", (uint64_t)b1_kind);
-    if (!b1_disabled) acct_add_hit(b1_kind, 0, nullptr, rc);
-    btn_right -= UIS_SP_2;
+  for (int i = 0; i < p.nbtns; i++) {
+    ccord_rect rc = {x + p.btns[i].rel.x, y + p.btns[i].rel.y, p.btns[i].rel.w, p.btns[i].rel.h};
+    uis_button(ui, r, rc, p.btns[i].lbl, UIS_BTN_SECONDARY, bsz,
+               (uis_state){.hover = !p.btns[i].disabled && ui_in_rect(ui->mx, ui->my, rc),
+                           .disabled = p.btns[i].disabled},
+               "adr", (uint64_t)p.btns[i].kind);
+    if (!p.btns[i].disabled) acct_add_hit(p.btns[i].kind, 0, nullptr, rc);
   }
 
-  float avail = fmaxf(btn_right - x - UIS_SP_2, 80.0f);
-  ccord_text_draw(r, label, strlen(label), x, y + (ui->mobile_layout ? 10.0f : 6.0f), &ls, 0.0f);
+  if (!p.stack) {
+    float lbl_max = p.pill_w > 0.0f ? fmaxf(p.avail - p.pill_w - 8.0f, 0.0f) : p.avail;
+    float drawn_lw = ccord_text_draw_ellipsis(r, label, strlen(label), x, y + p.lbl_y_off, lbl_max, &ls);
+    if (pill_txt && pill_txt[0] && drawn_lw + 8.0f + p.pill_w <= p.avail + 0.5f) {
+      acct_draw_pill(ui, r, x + drawn_lw + 8.0f, y + p.pill_y_off, pill_txt, pill_fg, ui_alpha(pill_fg, 0.16f), nullptr);
+    }
+    ccord_text_draw_ellipsis(r, value, strlen(value), x, y + p.val_y_off, p.avail, &vs);
+    return p.row_h;
+  }
+
+  float lbl_max = (p.pill_w > 0.0f && p.pill_inline) ? fmaxf(w - p.pill_w - 8.0f, 0.0f) : w;
+  float drawn_lw = ccord_text_draw_ellipsis(r, label, strlen(label), x, y + p.lbl_y_off, lbl_max, &ls);
   if (pill_txt && pill_txt[0]) {
-    float lw = ccord_text_measure(r, label, strlen(label), &ls, 0.0f).x;
-    acct_draw_pill(ui, r, x + lw + 8.0f, y + (ui->mobile_layout ? 7.0f : 3.0f), pill_txt, pill_fg, ui_alpha(pill_fg, 0.16f), nullptr);
+    float px = p.pill_inline ? (x + drawn_lw + 8.0f) : x;
+    acct_draw_pill(ui, r, px, y + p.pill_y_off, pill_txt, pill_fg, ui_alpha(pill_fg, 0.16f), nullptr);
   }
-  ccord_text_draw_ellipsis(r, value, strlen(value), x, y + (ui->mobile_layout ? 30.0f : 25.0f), avail, &vs);
-  return row_h;
+  ccord_text_draw(r, value, strlen(value), x, y + p.val_y_off, &vs, fmaxf(w, 40.0f));
+  return p.row_h;
 }
 
 static void draw_signed_in_standing(ccord_ui *ui, ccord_renderer *r, float x, float *io_y, float w)
@@ -601,11 +720,6 @@ static void draw_signed_in_standing(ccord_ui *ui, ccord_renderer *r, float x, fl
   ccord_account_standing_tier tier = (st && st->loaded) ? st->tier : CCORD_STANDING_ALL_GOOD;
   ccord_color tcol = standing_tier_color(ui, tier);
 
-  // Standing Hero Card
-  float hero_h = 154.0f;
-  ccord_rect card = {x, y, w, hero_h};
-  uis_card(ui, r, card);
-
   ccord_text_style hs = ui_style(ui, CCORD_FONT_BOLD, tk.fs_title, COL(text_header));
   ccord_text_style ss = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_control, COL(text_secondary));
   ccord_text_style ls = ui_style(ui, CCORD_FONT_BOLD, tk.fs_overline, COL(text_muted));
@@ -613,22 +727,34 @@ static void draw_signed_in_standing(ccord_ui *ui, ccord_renderer *r, float x, fl
   float bh = uis_btn_h_for(ui, UIS_H_BTN_SM);
   char title[96];
   snprintf(title, sizeof title, "Your Account is %s", standing_tier_label(tier));
-  float ref_w = 104.0f;
-  ccord_rect ref_btn = {card.x + card.w - ref_w - 16.0f, card.y + 14.0f, ref_w, bh};
-  ccord_text_draw_ellipsis(r, title, strlen(title), card.x + 16.0f, card.y + 16.0f, card.w - ref_w - 40.0f, &hs);
-  st_draw_button(ui, r, ref_btn, "Refresh", false);
-  acct_add_hit(AH_REFRESH_STANDING, 0, nullptr, ref_btn);
-
+  float ref_w = fminf(fmaxf(uis_label_width(ui, r, "Refresh"), 96.0f), fmaxf((w - 32.0f) * 0.4f, 76.0f));
   const char *desc = tier == CCORD_STANDING_ALL_GOOD
                          ? "Thanks for upholding Discord's Terms of Service and Community Guidelines."
                          : "Your account has active safety restrictions. Review any violations below.";
-  ccord_text_draw_ellipsis(r, desc, strlen(desc), card.x + 16.0f, card.y + 44.0f, card.w - 32.0f, &ss);
+  float inner_w = fmaxf(w - 32.0f, 60.0f);
+  float hdr_bot = fmaxf(16.0f + ui_line_h(ui, hs.size), 14.0f + bh);
+  float desc_y_rel = hdr_bot + 8.0f;
+  float desc_h = ccord_text_measure(r, desc, strlen(desc), &ss, inner_w).y;
+  float seg_y_rel = desc_y_rel + desc_h + 14.0f;
+  float hero_h = seg_y_rel + 10.0f + 6.0f + ui_line_h(ui, tk.fs_overline) + 16.0f;
+
+  // Standing Hero Card
+  ccord_rect card = {x, y, w, hero_h};
+  uis_card(ui, r, card);
+
+  ccord_rect ref_btn = {card.x + card.w - ref_w - 16.0f, card.y + 14.0f, ref_w, bh};
+  ccord_text_draw_ellipsis(r, title, strlen(title), card.x + 16.0f, card.y + 16.0f,
+                           fmaxf(ref_btn.x - (card.x + 16.0f) - UIS_SP_2, 60.0f), &hs);
+  st_draw_button(ui, r, ref_btn, "Refresh", false);
+  acct_add_hit(AH_REFRESH_STANDING, 0, nullptr, ref_btn);
+
+  ccord_text_draw(r, desc, strlen(desc), card.x + 16.0f, card.y + desc_y_rel, &ss, inner_w);
 
   // 5-segment standing meter
   static const char *const k_segs[5] = {"All Good", "Limited", "Very Limited", "At Risk", "Suspended"};
   float seg_gap = 6.0f;
   float seg_w = (card.w - 32.0f - seg_gap * 4.0f) / 5.0f;
-  float seg_y = card.y + 78.0f;
+  float seg_y = card.y + seg_y_rel;
   int active_seg = (int)tier;
   if (active_seg < 0) active_seg = 0;
   if (active_seg > 4) active_seg = 4;
@@ -647,54 +773,82 @@ static void draw_signed_in_standing(ccord_ui *ui, ccord_renderer *r, float x, fl
   ccord_text_draw(r, "ACTIVE VIOLATIONS", 17, x, y, &ls, 0.0f);
   y += 20.0f;
   if (!st || !st->loaded || st->violation_count == 0) {
-    ccord_rect vc = {x, y, w, 64.0f};
+    ccord_text_style ok_st = ui_style(ui, CCORD_FONT_BOLD, tk.fs_body, COL(text_header));
+    const char *ok_desc = "Your account standing is clean with no active penalties.";
+    float ok_h = ccord_text_measure(r, ok_desc, strlen(ok_desc), &ss, inner_w).y;
+    float vc_h = fmaxf(64.0f, 34.0f + ok_h + 14.0f);
+    ccord_rect vc = {x, y, w, vc_h};
     uis_card(ui, r, vc);
     ccord_draw_rect(r, (ccord_rect){vc.x, vc.y + 8.0f, 3.0f, vc.h - 16.0f}, COL(status_online));
-    ccord_text_style ok_st = ui_style(ui, CCORD_FONT_BOLD, tk.fs_body, COL(text_header));
-    ccord_text_draw_ellipsis(r, "No active violations", 20, vc.x + 16.0f, vc.y + 12.0f, vc.w - 32.0f, &ok_st);
-    ccord_text_draw_ellipsis(r, "Your account standing is clean with no active penalties.", 55,
-                             vc.x + 16.0f, vc.y + 34.0f, vc.w - 32.0f, &ss);
-    y += 64.0f + UIS_SP_4;
+    ccord_text_draw_ellipsis(r, "No active violations", 20, vc.x + 16.0f, vc.y + 12.0f, inner_w, &ok_st);
+    ccord_text_draw(r, ok_desc, strlen(ok_desc), vc.x + 16.0f, vc.y + 34.0f, &ss, inner_w);
+    y += vc_h + UIS_SP_4;
   } else {
     for (size_t i = 0; i < st->violation_count; i++) {
       const ccord_standing_violation *v = &st->violations[i];
-      ccord_rect vc = {x, y, w, 78.0f};
+      ccord_text_style vt = ui_style(ui, CCORD_FONT_BOLD, tk.fs_body, COL(text_header));
+      float vy_rel = 12.0f + ui_line_h(ui, vt.size) + 6.0f;
+      if (v->detail[0]) {
+        vy_rel += ccord_text_measure(r, v->detail, strlen(v->detail), &ss, inner_w).y + 4.0f;
+      }
+      if (v->expires_at_ms > 0) {
+        vy_rel += ui_line_h(ui, ls.size) + 4.0f;
+      }
+      float vc_h = fmaxf(72.0f, vy_rel + 10.0f);
+      ccord_rect vc = {x, y, w, vc_h};
       uis_card(ui, r, vc);
       ccord_draw_rect(r, (ccord_rect){vc.x, vc.y + 8.0f, 3.0f, vc.h - 16.0f}, COL(danger));
-      ccord_text_style vt = ui_style(ui, CCORD_FONT_BOLD, tk.fs_body, COL(text_header));
       ccord_text_draw_ellipsis(r, v->title[0] ? v->title : "Policy Violation",
                                strlen(v->title[0] ? v->title : "Policy Violation"),
-                               vc.x + 16.0f, vc.y + 12.0f, vc.w - 32.0f, &vt);
+                               vc.x + 16.0f, vc.y + 12.0f, inner_w, &vt);
+      float cur_y = vc.y + 12.0f + ui_line_h(ui, vt.size) + 6.0f;
       if (v->detail[0]) {
-        ccord_text_draw_ellipsis(r, v->detail, strlen(v->detail),
-                                 vc.x + 16.0f, vc.y + 34.0f, vc.w - 32.0f, &ss);
+        ccord_text_draw(r, v->detail, strlen(v->detail), vc.x + 16.0f, cur_y, &ss, inner_w);
+        cur_y += ccord_text_measure(r, v->detail, strlen(v->detail), &ss, inner_w).y + 4.0f;
       }
       if (v->expires_at_ms > 0) {
         char when[64] = {0};
         ccord_timefmt_message(when, sizeof when, v->expires_at_ms, ui->now_unix_ms, ui->use_utc);
         char exp[96];
         snprintf(exp, sizeof exp, "Expires: %s", when);
-        ccord_text_draw_ellipsis(r, exp, strlen(exp), vc.x + 16.0f, vc.y + 54.0f, vc.w - 32.0f, &ls);
+        ccord_text_draw_ellipsis(r, exp, strlen(exp), vc.x + 16.0f, cur_y, inner_w, &ls);
       }
-      y += 78.0f + UIS_SP_2;
+      y += vc_h + UIS_SP_2;
     }
     y += UIS_SP_2;
   }
 
   // Privacy & Data cross-link card
-  float pc_h = ui->mobile_layout ? 76.0f : 66.0f;
-  ccord_rect pc = {x, y, w, pc_h};
-  uis_card(ui, r, pc);
-  float pbw = 152.0f;
-  ccord_rect pbtn = {pc.x + pc.w - pbw - 14.0f, pc.y + (pc.h - bh) * 0.5f, pbw, bh};
+  float pbw = fminf(fmaxf(uis_label_width(ui, r, "Privacy & Safety ->"), 152.0f), inner_w);
+  bool p_stack = ui->mobile_layout || w < 440.0f || (w - pbw < 200.0f);
   ccord_text_style pt = ui_style(ui, CCORD_FONT_BOLD, tk.fs_body, COL(text_header));
-  ccord_text_draw_ellipsis(r, "Privacy & Your Data", 19, pc.x + 16.0f, pc.y + (ui->mobile_layout ? 16.0f : 12.0f),
-                           pbtn.x - pc.x - 24.0f, &pt);
-  ccord_text_draw_ellipsis(r, "Manage DM filters, profile privacy, and Request My Data.", 55,
-                           pc.x + 16.0f, pc.y + (ui->mobile_layout ? 38.0f : 34.0f), pbtn.x - pc.x - 24.0f, &ss);
-  st_draw_button(ui, r, pbtn, "Privacy & Safety ->", false);
-  acct_add_hit(AH_OPEN_PRIVACY, 0, nullptr, pbtn);
-  y += pc_h + UIS_SP_4;
+  const char *pdesc = "Manage DM filters, profile privacy, and Request My Data.";
+  if (p_stack) {
+    float pdesc_y_rel = 14.0f + ui_line_h(ui, pt.size) + 4.0f;
+    float pdesc_h = ccord_text_measure(r, pdesc, strlen(pdesc), &ss, inner_w).y;
+    float btn_y_rel = pdesc_y_rel + pdesc_h + 10.0f;
+    float pc_h = btn_y_rel + bh + 14.0f;
+    ccord_rect pc = {x, y, w, pc_h};
+    uis_card(ui, r, pc);
+    ccord_text_draw_ellipsis(r, "Privacy & Your Data", 19, pc.x + 16.0f, pc.y + 14.0f, inner_w, &pt);
+    ccord_text_draw(r, pdesc, strlen(pdesc), pc.x + 16.0f, pc.y + pdesc_y_rel, &ss, inner_w);
+    ccord_rect pbtn = {pc.x + 16.0f, pc.y + btn_y_rel, pbw, bh};
+    st_draw_button(ui, r, pbtn, "Privacy & Safety ->", false);
+    acct_add_hit(AH_OPEN_PRIVACY, 0, nullptr, pbtn);
+    y += pc_h + UIS_SP_4;
+  } else {
+    float pc_h = 66.0f;
+    ccord_rect pc = {x, y, w, pc_h};
+    uis_card(ui, r, pc);
+    ccord_rect pbtn = {pc.x + pc.w - pbw - 14.0f, pc.y + (pc.h - bh) * 0.5f, pbw, bh};
+    ccord_text_draw_ellipsis(r, "Privacy & Your Data", 19, pc.x + 16.0f, pc.y + 12.0f,
+                             fmaxf(pbtn.x - pc.x - 24.0f, 0.0f), &pt);
+    ccord_text_draw_ellipsis(r, pdesc, strlen(pdesc), pc.x + 16.0f, pc.y + 34.0f,
+                             fmaxf(pbtn.x - pc.x - 24.0f, 0.0f), &ss);
+    st_draw_button(ui, r, pbtn, "Privacy & Safety ->", false);
+    acct_add_hit(AH_OPEN_PRIVACY, 0, nullptr, pbtn);
+    y += pc_h + UIS_SP_4;
+  }
 
   *io_y = y;
 }
@@ -704,6 +858,7 @@ static void draw_signed_in_mfa(ccord_ui *ui, ccord_renderer *r, float x, float *
   uis_tokens tk = uis_tokens_of(ui);
   float y = *io_y;
   float bh = uis_btn_h_for(ui, UIS_H_BTN_SM);
+  float inner_w = fmaxf(w - 32.0f, 60.0f);
   const ccord_account_private *ap = ui->d.session ? ccord_session_account_private(ui->d.session) : nullptr;
   bool mfa_on = ap && ap->valid && ap->mfa_enabled;
   bool totp_on = ap && ap->valid && ((ap->authenticator_types & CCORD_AUTH_TYPE_TOTP) != 0 || ap->mfa_enabled);
@@ -717,7 +872,8 @@ static void draw_signed_in_mfa(ccord_ui *ui, ccord_renderer *r, float x, float *
   }
 
   // Back header
-  ccord_rect back_btn = {x, y, 160.0f, bh};
+  float back_w = fminf(fmaxf(uis_label_width(ui, r, "< Back to My Account"), 160.0f), w);
+  ccord_rect back_btn = {x, y, back_w, bh};
   st_draw_button(ui, r, back_btn, "< Back to My Account", false);
   acct_add_hit(AH_BACK_OVERVIEW, 0, nullptr, back_btn);
   y += bh + UIS_SP_4;
@@ -727,32 +883,50 @@ static void draw_signed_in_mfa(ccord_ui *ui, ccord_renderer *r, float x, float *
   ccord_text_style ss = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_control, COL(text_secondary));
   ccord_text_style ls = ui_style(ui, CCORD_FONT_BOLD, tk.fs_overline, COL(text_muted));
 
-  ccord_text_draw(r, "Multi-Factor Authentication", 27, x, y, &hs, 0.0f);
+  ccord_text_draw_ellipsis(r, "Multi-Factor Authentication", 27, x, y, w, &hs);
   y += ui_line_h(ui, hs.size) + UIS_SP_3;
 
   // 1. Authenticator App (TOTP) Card
-  float totp_h = ui->mobile_layout ? 118.0f : 108.0f;
-  ccord_rect tc = {x, y, w, totp_h};
-  uis_card(ui, r, tc);
-  ccord_text_draw(r, "Authenticator App (TOTP)", 24, tc.x + 16.0f, tc.y + 14.0f, &bt, 0.0f);
-  float tw = ccord_text_measure(r, "Authenticator App (TOTP)", 24, &bt, 0.0f).x;
-  acct_draw_pill(ui, r, tc.x + 24.0f + tw, tc.y + 14.0f,
-                 totp_on ? "Active" : "Not Set Up",
-                 totp_on ? COL(status_online) : COL(text_muted),
-                 ui_alpha(totp_on ? COL(status_online) : COL(text_muted), 0.16f), nullptr);
+  const char *totp_lbl = "Authenticator App (TOTP)";
+  const char *totp_pill = totp_on ? "Active" : "Not Set Up";
+  float tw = ccord_text_measure(r, totp_lbl, strlen(totp_lbl), &bt, 0.0f).x;
+  float pw = acct_pill_width(ui, r, totp_pill);
+  bool pill_inline = (tw + 8.0f + pw <= inner_w);
+  float title_h = ui_line_h(ui, bt.size);
+  float tdesc_y_rel = pill_inline ? (14.0f + fmaxf(title_h, 18.0f) + 6.0f)
+                                  : (14.0f + title_h + 4.0f + 18.0f + 6.0f);
   const char *tdesc = totp_on
                           ? "Your account is protected by a 6-digit TOTP authenticator app."
                           : "Use an authenticator app (Aegis, Authy, 1Password, Google Authenticator) for 2FA codes.";
-  ccord_text_draw_ellipsis(r, tdesc, strlen(tdesc), tc.x + 16.0f, tc.y + 38.0f, tc.w - 32.0f, &ss);
+  float tdesc_h = ccord_text_measure(r, tdesc, strlen(tdesc), &ss, inner_w).y;
+  float tby_rel = tdesc_y_rel + tdesc_h + 10.0f;
+  float eb_w = fminf(fmaxf(uis_label_width(ui, r, "Set Up Authenticator App"), 192.0f), inner_w);
+  float bc_w = fminf(fmaxf(uis_label_width(ui, r, "View Backup Codes"), 152.0f), inner_w);
+  float db_w = fminf(fmaxf(uis_label_width(ui, r, "Disable 2FA"), 126.0f), inner_w);
+  bool t_stack_btns = totp_on && (bc_w + 8.0f + db_w > inner_w);
+  float totp_h = tby_rel + bh + (t_stack_btns ? (UIS_SP_2 + bh) : 0.0f) + 14.0f;
+
+  ccord_rect tc = {x, y, w, totp_h};
+  uis_card(ui, r, tc);
+  ccord_text_draw_ellipsis(r, totp_lbl, strlen(totp_lbl), tc.x + 16.0f, tc.y + 14.0f,
+                           pill_inline ? fmaxf(inner_w - pw - 8.0f, 0.0f) : inner_w, &bt);
+  acct_draw_pill(ui, r,
+                 pill_inline ? (tc.x + 24.0f + tw) : (tc.x + 16.0f),
+                 pill_inline ? (tc.y + 14.0f) : (tc.y + 14.0f + title_h + 4.0f),
+                 totp_pill,
+                 totp_on ? COL(status_online) : COL(text_muted),
+                 ui_alpha(totp_on ? COL(status_online) : COL(text_muted), 0.16f), nullptr);
+  ccord_text_draw(r, tdesc, strlen(tdesc), tc.x + 16.0f, tc.y + tdesc_y_rel, &ss, inner_w);
   float bx = tc.x + 16.0f;
-  float by = tc.y + 66.0f;
+  float by = tc.y + tby_rel;
   if (!totp_on) {
-    ccord_rect eb = {bx, by, 192.0f, bh};
+    ccord_rect eb = {bx, by, eb_w, bh};
     st_draw_button(ui, r, eb, "Set Up Authenticator App", true);
     acct_add_hit(AH_TOTP_ENABLE, 0, nullptr, eb);
   } else {
-    ccord_rect bc = {bx, by, 152.0f, bh};
-    ccord_rect db = {bx + 160.0f, by, 126.0f, bh};
+    ccord_rect bc = {bx, by, bc_w, bh};
+    ccord_rect db = t_stack_btns ? (ccord_rect){bx, by + bh + UIS_SP_2, db_w, bh}
+                                 : (ccord_rect){bx + bc_w + 8.0f, by, db_w, bh};
     st_draw_button(ui, r, bc, "View Backup Codes", false);
     acct_add_hit(AH_VIEW_BACKUP_CODES, 0, nullptr, bc);
     draw_danger_btn(ui, r, db, "Disable 2FA", true, false);
@@ -761,23 +935,46 @@ static void draw_signed_in_mfa(ccord_ui *ui, ccord_renderer *r, float x, float *
   y += totp_h + UIS_SP_3;
 
   // 2. SMS Backup Authentication Card
-  float sms_h = ui->mobile_layout ? 94.0f : 84.0f;
-  ccord_rect sc = {x, y, w, sms_h};
-  uis_card(ui, r, sc);
-  float sbw = 136.0f;
-  ccord_rect sbtn = {sc.x + sc.w - sbw - 14.0f, sc.y + (sc.h - bh) * 0.5f, sbw, bh};
-  ccord_text_draw_ellipsis(r, "SMS Backup Authentication", 25, sc.x + 16.0f, sc.y + 14.0f, sbtn.x - sc.x - 24.0f, &bt);
+  const char *sms_btn_lbl = sms_on ? "Disable SMS" : "Enable SMS";
+  float sbw = fminf(fmaxf(uis_label_width(ui, r, sms_btn_lbl), 136.0f), inner_w);
+  bool sms_stack = ui->mobile_layout || w < 440.0f || (w - sbw < 200.0f);
   const char *sdesc = (!mfa_on || !has_phone)
                           ? "Enable Authenticator 2FA and add a verified phone number to use SMS backup."
                           : (sms_on ? "SMS backup codes are enabled on your phone." : "Receive fallback codes via SMS.");
-  ccord_text_draw(r, sdesc, strlen(sdesc), sc.x + 16.0f, sc.y + 38.0f, &ss, fmaxf(sbtn.x - sc.x - 24.0f, 80.0f));
   bool sms_disabled = (!mfa_on || !has_phone);
-  uis_button(ui, r, sbtn, sms_on ? "Disable SMS" : "Enable SMS", UIS_BTN_SECONDARY,
-             ui->mobile_layout ? UIS_BTN_S_MD : UIS_BTN_S_SM,
-             (uis_state){.hover = !sms_disabled && ui_in_rect(ui->mx, ui->my, sbtn), .disabled = sms_disabled},
-             "asms", 1);
-  if (!sms_disabled) acct_add_hit(AH_SMS_TOGGLE, sms_on ? 0 : 1, nullptr, sbtn);
-  y += sms_h + UIS_SP_3;
+  uis_btn_size sbsz = uis_btn_size_for_h(ui, bh);
+  if (sms_stack) {
+    float sdesc_y_rel = 14.0f + title_h + 4.0f;
+    float sdesc_h = ccord_text_measure(r, sdesc, strlen(sdesc), &ss, inner_w).y;
+    float sbtn_y_rel = sdesc_y_rel + sdesc_h + 10.0f;
+    float sms_h = sbtn_y_rel + bh + 14.0f;
+    ccord_rect sc = {x, y, w, sms_h};
+    uis_card(ui, r, sc);
+    ccord_text_draw_ellipsis(r, "SMS Backup Authentication", 25, sc.x + 16.0f, sc.y + 14.0f, inner_w, &bt);
+    ccord_text_draw(r, sdesc, strlen(sdesc), sc.x + 16.0f, sc.y + sdesc_y_rel, &ss, inner_w);
+    ccord_rect sbtn = {sc.x + 16.0f, sc.y + sbtn_y_rel, sbw, bh};
+    uis_button(ui, r, sbtn, sms_btn_lbl, UIS_BTN_SECONDARY, sbsz,
+               (uis_state){.hover = !sms_disabled && ui_in_rect(ui->mx, ui->my, sbtn), .disabled = sms_disabled},
+               "asms", 1);
+    if (!sms_disabled) acct_add_hit(AH_SMS_TOGGLE, sms_on ? 0 : 1, nullptr, sbtn);
+    y += sms_h + UIS_SP_3;
+  } else {
+    float text_w = fmaxf(w - sbw - 38.0f, 80.0f);
+    float sdesc_h = ccord_text_measure(r, sdesc, strlen(sdesc), &ss, text_w).y;
+    float sms_h = fmaxf(84.0f, 38.0f + sdesc_h + 14.0f);
+    ccord_rect sc = {x, y, w, sms_h};
+    uis_card(ui, r, sc);
+    ccord_rect sbtn = {sc.x + sc.w - sbw - 14.0f, sc.y + (sc.h - bh) * 0.5f, sbw, bh};
+    ccord_text_draw_ellipsis(r, "SMS Backup Authentication", 25, sc.x + 16.0f, sc.y + 14.0f,
+                             fmaxf(sbtn.x - sc.x - 24.0f, 0.0f), &bt);
+    ccord_text_draw(r, sdesc, strlen(sdesc), sc.x + 16.0f, sc.y + 38.0f, &ss,
+                    fmaxf(sbtn.x - sc.x - 24.0f, 0.0f));
+    uis_button(ui, r, sbtn, sms_btn_lbl, UIS_BTN_SECONDARY, sbsz,
+               (uis_state){.hover = !sms_disabled && ui_in_rect(ui->mx, ui->my, sbtn), .disabled = sms_disabled},
+               "asms", 1);
+    if (!sms_disabled) acct_add_hit(AH_SMS_TOGGLE, sms_on ? 0 : 1, nullptr, sbtn);
+    y += sms_h + UIS_SP_3;
+  }
 
   // 3. Security Keys & Passkeys (WebAuthn) Card
   size_t nkeys = 0;
@@ -785,44 +982,67 @@ static void draw_signed_in_mfa(ccord_ui *ui, ccord_renderer *r, float x, float *
   const ccord_webauthn_cred *keys = ui->d.session
                                         ? ccord_session_account_webauthn(ui->d.session, &nkeys, &keys_loaded)
                                         : nullptr;
-  ccord_text_draw(r, "SECURITY KEYS & PASSKEYS (WEBAUTHN)", 36, x, y, &ls, 0.0f);
+  ccord_text_draw_ellipsis(r, "SECURITY KEYS & PASSKEYS (WEBAUTHN)", 36, x, y, w, &ls);
   y += 20.0f;
-  float krow_h = ui->mobile_layout ? 48.0f : 40.0f;
-  float krow_step = ui->mobile_layout ? 56.0f : 48.0f;
-  float klist_h = (ui->mobile_layout ? 94.0f : 84.0f) + (float)(nkeys > 0 ? nkeys : 1u) * krow_step;
+  float krow_h = fmaxf(bh + 12.0f, ui->mobile_layout ? 48.0f : 40.0f);
+  float krow_step = krow_h + 8.0f;
+  const char *wnote = "Enrolling a new FIDO2 Passkey uses browser WebAuthn.";
+  float wbw = fminf(fmaxf(uis_label_width(ui, r, "Add Key on discord.com"), 196.0f), inner_w);
+  bool w_stack = ui->mobile_layout || w < 440.0f || (w - wbw < 200.0f);
+  float wnote_w = w_stack ? inner_w : fmaxf(w - wbw - 38.0f, 80.0f);
+  float wnote_h = ccord_text_measure(r, wnote, strlen(wnote), &ss, wnote_w).y;
+  float wfoot_h = w_stack ? (wnote_h + 10.0f + bh + 16.0f) : fmaxf(bh + 20.0f, wnote_h + 20.0f);
+
+  float rows_h = 0.0f;
+  if (!keys_loaded || nkeys == 0) {
+    const char *empty_msg = !keys_loaded ? "Loading registered security keys..."
+                                         : "No hardware security keys or passkeys registered.";
+    rows_h = fmaxf(krow_step, ccord_text_measure(r, empty_msg, strlen(empty_msg), &ss, inner_w).y + 16.0f);
+  } else {
+    rows_h = (float)nkeys * krow_step;
+  }
+  float klist_h = 14.0f + rows_h + 12.0f + wfoot_h;
+
   ccord_rect kc = {x, y, w, klist_h};
   uis_card(ui, r, kc);
   float ky = kc.y + 14.0f;
   if (!keys_loaded) {
-    ccord_text_draw(r, "Loading registered security keys...", 35, kc.x + 16.0f, ky + 6.0f, &ss, kc.w - 32.0f);
-    ky += krow_step;
+    ccord_text_draw(r, "Loading registered security keys...", 35, kc.x + 16.0f, ky + 6.0f, &ss, inner_w);
+    ky += rows_h;
   } else if (nkeys == 0) {
-    ccord_text_draw(r, "No hardware security keys or passkeys registered.", 49, kc.x + 16.0f, ky + 6.0f, &ss, kc.w - 32.0f);
-    ky += krow_step;
+    ccord_text_draw(r, "No hardware security keys or passkeys registered.", 49, kc.x + 16.0f, ky + 6.0f, &ss, inner_w);
+    ky += rows_h;
   } else {
     for (size_t i = 0; i < nkeys; i++) {
       ccord_rect krow = {kc.x + 12.0f, ky, kc.w - 24.0f, krow_h};
       uis_plate(ui, r, krow, tk.r_control, COL(bg_primary));
       bool armed = A.webauthn_confirm_idx == (int)i;
-      float rbw = armed ? 92.0f : 78.0f;
+      const char *rlbl = armed ? "Confirm" : "Remove";
+      float rbw = fminf(fmaxf(uis_label_width(ui, r, rlbl), armed ? 92.0f : 78.0f), krow.w * 0.45f);
       ccord_rect rbtn = {krow.x + krow.w - rbw - 8.0f, krow.y + (krow.h - bh) * 0.5f, rbw, bh};
       const char *kn = keys[i].name[0] ? keys[i].name : "Security Key";
       ccord_text_draw_ellipsis(r, kn, strlen(kn), krow.x + 12.0f,
                                krow.y + (krow.h - ui_line_h(ui, bt.size)) * 0.5f,
-                               fmaxf(rbtn.x - krow.x - 20.0f, 60.0f), &bt);
-      draw_danger_btn(ui, r, rbtn, armed ? "Confirm" : "Remove", armed, false);
+                               fmaxf(rbtn.x - (krow.x + 12.0f) - UIS_SP_2, 0.0f), &bt);
+      draw_danger_btn(ui, r, rbtn, rlbl, armed, false);
       acct_add_hit(AH_WEBAUTHN_DELETE, (int)i, keys[i].id, rbtn);
       ky += krow_step;
     }
   }
-  uis_divider(ui, r, kc.x + 16.0f, ky, kc.w - 32.0f);
+  uis_divider(ui, r, kc.x + 16.0f, ky, inner_w);
   ky += 12.0f;
-  float wbw = 196.0f;
-  ccord_rect wbtn = {kc.x + kc.w - wbw - 14.0f, ky + 4.0f, wbw, bh};
-  const char *wnote = "Enrolling a new FIDO2 Passkey uses browser WebAuthn.";
-  ccord_text_draw(r, wnote, strlen(wnote), kc.x + 16.0f, ky + 6.0f, &ss, fmaxf(wbtn.x - kc.x - 24.0f, 80.0f));
-  st_draw_button(ui, r, wbtn, "Add Key on discord.com", false);
-  acct_add_hit(AH_WEBAUTHN_WEB, 0, nullptr, wbtn);
+  if (w_stack) {
+    ccord_text_draw(r, wnote, strlen(wnote), kc.x + 16.0f, ky, &ss, inner_w);
+    ccord_rect wbtn = {kc.x + 16.0f, ky + wnote_h + 10.0f, wbw, bh};
+    st_draw_button(ui, r, wbtn, "Add Key on discord.com", false);
+    acct_add_hit(AH_WEBAUTHN_WEB, 0, nullptr, wbtn);
+  } else {
+    ccord_rect wbtn = {kc.x + kc.w - wbw - 14.0f, ky + 4.0f, wbw, bh};
+    ccord_text_draw(r, wnote, strlen(wnote), kc.x + 16.0f, ky + 6.0f, &ss,
+                    fmaxf(wbtn.x - kc.x - 24.0f, 0.0f));
+    st_draw_button(ui, r, wbtn, "Add Key on discord.com", false);
+    acct_add_hit(AH_WEBAUTHN_WEB, 0, nullptr, wbtn);
+  }
   y += klist_h + UIS_SP_4;
 
   *io_y = y;
@@ -853,11 +1073,12 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
 
   float bh_sm = uis_btn_h_for(ui, UIS_H_BTN_SM);
   float bh = uis_btn_h_for(ui, UIS_H_BTN);
+  uis_btn_size bsz_sm = uis_btn_size_for_h(ui, bh_sm);
 
   // Top Sub-tab bar (Security | Standing) when not inside MFA sub-view
   if (A.subview != ACCT_SUB_MFA) {
-    float t1w = fmaxf(uis_label_width(ui, r, "Security"), 92.0f);
-    float t2w = fmaxf(uis_label_width(ui, r, "Standing"), 92.0f);
+    float t1w = fminf(fmaxf(uis_label_width(ui, r, "Security"), 92.0f), fmaxf((w - UIS_SP_2) * 0.5f, 60.0f));
+    float t2w = fminf(fmaxf(uis_label_width(ui, r, "Standing"), 92.0f), fmaxf((w - UIS_SP_2) * 0.5f, 60.0f));
     float sub_h = ui->mobile_layout ? UIS_MOB_H_CHIP : (UIS_H_CHIP + 4.0f);
     ccord_rect r1 = {x, y, t1w, sub_h};
     ccord_rect r2 = {x + t1w + UIS_SP_2, y, t2w, sub_h};
@@ -894,12 +1115,67 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
   char handle[CCORD_IDENTITY_NAME_BYTES + 2];
   snprintf(handle, sizeof handle, "@%s", mun);
 
-  float detail_row_h = ui->mobile_layout ? 64.0f : 52.0f;
-  float meta_h = ui->mobile_layout ? 50.0f : 42.0f;
+  char email_disp[160] = "Not available";
+  bool has_email = ap && ap->valid && ap->email[0] != '\0';
+  bool email_revealed = has_email && !ui->settings_streamer_mode && A.reveal_email_until_ms > ui->now_ms;
+  if (has_email) {
+    if (ui->settings_streamer_mode) {
+      char mask_buf[160];
+      snprintf(email_disp, sizeof email_disp, "%s", ui_settings_m6_mask(ui, ap->email, mask_buf, sizeof mask_buf));
+    } else if (email_revealed) {
+      snprintf(email_disp, sizeof email_disp, "%s", ap->email);
+    } else {
+      acct_mask_email(ap->email, email_disp, sizeof email_disp);
+    }
+  }
+  const char *ver_pill = (ap && ap->valid && has_email) ? (ap->verified ? "Verified" : "Unverified") : nullptr;
+  ccord_color ver_col = (ap && ap->verified) ? COL(status_online) : COL(status_idle);
+  bool show_resend = has_email && ap && !ap->verified;
+
+  char phone_disp[128] = "You haven't added a phone number yet.";
+  bool has_phone = ap && ap->valid && ap->phone[0] != '\0';
+  bool phone_revealed = has_phone && !ui->settings_streamer_mode && A.reveal_phone_until_ms > ui->now_ms;
+  if (has_phone) {
+    if (ui->settings_streamer_mode) {
+      char mask_buf[128];
+      snprintf(phone_disp, sizeof phone_disp, "%s", ui_settings_m6_mask(ui, ap->phone, mask_buf, sizeof mask_buf));
+    } else if (phone_revealed) {
+      snprintf(phone_disp, sizeof phone_disp, "%s", ap->phone);
+    } else {
+      acct_mask_phone(ap->phone, phone_disp, sizeof phone_disp);
+    }
+  }
+
+  ccord_text_style ns = ui_style(ui, CCORD_FONT_BOLD, tk.fs_title, COL(text_header));
+  ccord_text_style us = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_control, COL(text_secondary));
+  float av_d = 68.0f;
   float banner_h = 68.0f;
-  float header_h = compact ? (ui->mobile_layout ? 116.0f : 108.0f) : 68.0f;
-  float details_h = 4.0f * detail_row_h + meta_h;
-  float hero_h = banner_h + header_h + details_h + 24.0f;
+  float handle_bot_rel = 12.0f + ui_line_h(ui, ns.size) + 2.0f + ui_line_h(ui, us.size);
+  float av_bot_rel = 4.0f + av_d * 0.5f + 4.0f;
+  float ep_y_rel = fmaxf(handle_bot_rel, av_bot_rel) + 10.0f;
+  float header_h = compact ? (ep_y_rel + bh_sm + 14.0f) : fmaxf(68.0f, handle_bot_rel + 14.0f);
+
+  float iw = fmaxf(w - 56.0f, 80.0f);
+  float r0_h = measure_detail_row(ui, r, iw, "DISPLAY NAME", mdn[0] ? mdn : "Not set", nullptr,
+                                  nullptr, AH_NONE, false, nullptr, AH_NONE, false,
+                                  "Edit", AH_EDIT_PROFILE, false);
+  float r1_h = measure_detail_row(ui, r, iw, "USERNAME", handle, nullptr,
+                                  nullptr, AH_NONE, false, nullptr, AH_NONE, false,
+                                  "Edit", AH_EDIT_USERNAME, false);
+  float r2_h = measure_detail_row(ui, r, iw, "EMAIL", email_disp, ver_pill,
+                                  show_resend ? (A.resend_pending ? "Sending..." : "Resend") : nullptr,
+                                  AH_RESEND_VERIFY, A.resend_pending,
+                                  has_email ? (email_revealed ? "Hide" : "Reveal") : nullptr,
+                                  AH_REVEAL_EMAIL, ui->settings_streamer_mode,
+                                  "Edit", AH_EDIT_EMAIL, false);
+  float r3_h = measure_detail_row(ui, r, iw, "PHONE NUMBER", phone_disp, nullptr,
+                                  has_phone ? (phone_revealed ? "Hide" : "Reveal") : nullptr,
+                                  AH_REVEAL_PHONE, ui->settings_streamer_mode,
+                                  has_phone ? "Remove" : nullptr, AH_REMOVE_PHONE, false,
+                                  has_phone ? "Edit" : "Add", AH_EDIT_PHONE, false);
+  float meta_h = fmaxf(bh_sm + 14.0f, 44.0f);
+  float details_h = 4.0f + r0_h + r1_h + r2_h + r3_h + meta_h + 4.0f;
+  float hero_h = banner_h + header_h + details_h + 18.0f;
   ccord_rect hero = {x, y, w, hero_h};
   uis_card(ui, r, hero);
 
@@ -920,7 +1196,6 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
   ccord_pop_clip(r);
 
   // Avatar overlapping banner bottom
-  float av_d = 68.0f;
   float av_cx = hero.x + 16.0f + av_d * 0.5f;
   float av_cy = hero.y + banner_h + 4.0f;
   ccord_draw_circle(r, av_cx, av_cy, av_d * 0.5f + 4.0f, COL(bg_secondary));
@@ -936,17 +1211,15 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
   float ep_w = fmaxf(uis_label_width(ui, r, "Edit User Profile"), 138.0f);
   ccord_rect ep_btn;
   if (compact) {
-    ep_btn = (ccord_rect){hero.x + 16.0f, hero.y + banner_h + 58.0f, fminf(ep_w, hero.w - 32.0f), bh_sm};
+    ep_btn = (ccord_rect){hero.x + 16.0f, hero.y + banner_h + ep_y_rel, fminf(ep_w, hero.w - 32.0f), bh_sm};
   } else {
     ep_btn = (ccord_rect){hero.x + hero.w - ep_w - 16.0f, info_y + 4.0f, ep_w, bh_sm};
   }
-  float name_max_w = compact ? (hero.x + hero.w - info_x - 16.0f)
-                             : fmaxf(ep_btn.x - info_x - 12.0f, 80.0f);
-  ccord_text_style ns = ui_style(ui, CCORD_FONT_BOLD, tk.fs_title, COL(text_header));
-  ccord_text_style us = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_control, COL(text_secondary));
+  float name_max_w = compact ? fmaxf(hero.x + hero.w - info_x - 16.0f, 40.0f)
+                             : fmaxf(ep_btn.x - info_x - 12.0f, 60.0f);
   float clan_w = (self && self->clan_tag[0]) ? (ui_clan_badge_width(ui, r, self->clan_tag, self->clan_badge[0] != '\0') + 8.0f) : 0.0f;
   float drawn_nw = ccord_text_draw_ellipsis(r, mdn[0] ? mdn : mun, strlen(mdn[0] ? mdn : mun),
-                                            info_x, info_y, fmaxf(name_max_w - clan_w, 50.0f), &ns);
+                                            info_x, info_y, fmaxf(name_max_w - clan_w, 40.0f), &ns);
   if (self && self->clan_tag[0] && info_x + drawn_nw + clan_w <= info_x + name_max_w + 4.0f) {
     (void)ui_draw_clan_badge_ex(ui, r, self->clan_guild_id, self->clan_tag, self->clan_badge,
                                 info_x + drawn_nw + 6.0f, info_y + 2.0f, ui_line_h(ui, ns.size),
@@ -961,7 +1234,6 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
   ccord_rect inset = {hero.x + 14.0f, hero.y + banner_h + header_h, hero.w - 28.0f, details_h};
   uis_plate(ui, r, inset, tk.r_control, COL(bg_primary));
   float ix = inset.x + 14.0f;
-  float iw = inset.w - 28.0f;
   float iy = inset.y + 4.0f;
 
   iy += draw_detail_row(ui, r, ix, iy, iw, "DISPLAY NAME", mdn[0] ? mdn : "Not set",
@@ -975,41 +1247,12 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
                         "Edit", AH_EDIT_USERNAME, false);
   uis_divider(ui, r, ix, iy, iw);
 
-  // Email row (masked by default; 30s reveal disabled in Streamer Mode)
-  char email_disp[160] = "Not available";
-  bool has_email = ap && ap->valid && ap->email[0] != '\0';
-  bool email_revealed = has_email && !ui->settings_streamer_mode && A.reveal_email_until_ms > ui->now_ms;
-  if (has_email) {
-    if (ui->settings_streamer_mode) {
-      snprintf(email_disp, sizeof email_disp, "%s", ui_settings_m6_mask(ui, ap->email, email_disp, sizeof email_disp));
-    } else if (email_revealed) {
-      snprintf(email_disp, sizeof email_disp, "%s", ap->email);
-    } else {
-      acct_mask_email(ap->email, email_disp, sizeof email_disp);
-    }
-  }
-  const char *ver_pill = (ap && ap->valid && has_email) ? (ap->verified ? "Verified" : "Unverified") : nullptr;
-  ccord_color ver_col = (ap && ap->verified) ? COL(status_online) : COL(status_idle);
-  bool show_resend = has_email && ap && !ap->verified;
   iy += draw_detail_row(ui, r, ix, iy, iw, "EMAIL", email_disp, ver_pill, ver_col,
                         show_resend ? (A.resend_pending ? "Sending..." : "Resend") : nullptr, AH_RESEND_VERIFY, A.resend_pending,
                         has_email ? (email_revealed ? "Hide" : "Reveal") : nullptr, AH_REVEAL_EMAIL, ui->settings_streamer_mode,
                         "Edit", AH_EDIT_EMAIL, false);
   uis_divider(ui, r, ix, iy, iw);
 
-  // Phone row
-  char phone_disp[128] = "You haven't added a phone number yet.";
-  bool has_phone = ap && ap->valid && ap->phone[0] != '\0';
-  bool phone_revealed = has_phone && !ui->settings_streamer_mode && A.reveal_phone_until_ms > ui->now_ms;
-  if (has_phone) {
-    if (ui->settings_streamer_mode) {
-      snprintf(phone_disp, sizeof phone_disp, "%s", ui_settings_m6_mask(ui, ap->phone, phone_disp, sizeof phone_disp));
-    } else if (phone_revealed) {
-      snprintf(phone_disp, sizeof phone_disp, "%s", ap->phone);
-    } else {
-      acct_mask_phone(ap->phone, phone_disp, sizeof phone_disp);
-    }
-  }
   iy += draw_detail_row(ui, r, ix, iy, iw, "PHONE NUMBER", phone_disp, nullptr, COL(text_muted),
                         has_phone ? (phone_revealed ? "Hide" : "Reveal") : nullptr, AH_REVEAL_PHONE, ui->settings_streamer_mode,
                         has_phone ? "Remove" : nullptr, AH_REMOVE_PHONE, false,
@@ -1022,10 +1265,11 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
   snprintf(meta, sizeof meta, "ID: %s  ·  %zu guild%s  ·  %s",
            mid_s[0] ? mid_s : "—", v->guild_count, v->guild_count == 1 ? "" : "s",
            v->status ? v->status : "Connected");
-  ccord_rect cpy_btn = {ix + iw - 78.0f, iy + (ui->mobile_layout ? 6.0f : 4.0f), 78.0f, bh_sm};
-  ccord_text_draw_ellipsis(r, meta, strlen(meta), ix, iy + (ui->mobile_layout ? 14.0f : 10.0f),
-                           fmaxf(cpy_btn.x - ix - 8.0f, 60.0f), &ms);
-  uis_button(ui, r, cpy_btn, "Copy ID", UIS_BTN_SECONDARY, ui->mobile_layout ? UIS_BTN_S_MD : UIS_BTN_S_SM,
+  float cpy_w = fminf(fmaxf(uis_label_width(ui, r, "Copy ID"), 78.0f), iw * 0.45f);
+  ccord_rect cpy_btn = {ix + iw - cpy_w, iy + (meta_h - bh_sm) * 0.5f, cpy_w, bh_sm};
+  ccord_text_draw_ellipsis(r, meta, strlen(meta), ix, iy + (meta_h - ui_line_h(ui, ms.size)) * 0.5f,
+                           fmaxf(cpy_btn.x - ix - UIS_SP_2, 0.0f), &ms);
+  uis_button(ui, r, cpy_btn, "Copy ID", UIS_BTN_SECONDARY, bsz_sm,
              (uis_state){.hover = ui_in_rect(ui->mx, ui->my, cpy_btn)}, "acid", 1);
   acct_add_hit(AH_COPY_USER_ID, 0, nullptr, cpy_btn);
 
@@ -1036,60 +1280,90 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
   ccord_text_style bt = ui_style(ui, CCORD_FONT_BOLD, tk.fs_body, COL(text_header));
   ccord_text_style ss = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_control, COL(text_secondary));
 
-  ccord_text_draw(r, "PASSWORD AND AUTHENTICATION", 27, x, y, &ls, 0.0f);
+  ccord_text_draw_ellipsis(r, "PASSWORD AND AUTHENTICATION", 27, x, y, w, &ls);
   y += 18.0f;
   bool mfa_on = ap && ap->valid && ap->mfa_enabled;
-  float sec_h = compact ? (ui->mobile_layout ? 190.0f : 168.0f) : (ui->mobile_layout ? 160.0f : 138.0f);
+  float sc_inner_w = fmaxf(w - 32.0f, 60.0f);
+  float pw_w = fminf(fmaxf(uis_label_width(ui, r, "Change Password"), 152.0f), sc_inner_w);
+  const char *mfa_hdr = "Multi-Factor Authentication";
+  const char *mfa_pill = mfa_on ? "Enabled" : "Disabled";
+  float mtw = ccord_text_measure(r, mfa_hdr, strlen(mfa_hdr), &bt, 0.0f).x;
+  float mpw = acct_pill_width(ui, r, mfa_pill);
+  bool mfa_pill_inline = (mtw + 8.0f + mpw <= sc_inner_w);
+  float mfa_hdr_h = ui_line_h(ui, bt.size);
+  float mfa_sub_y_rel = 14.0f + bh_sm + 12.0f + 12.0f;
+  float mdesc_y_rel = mfa_sub_y_rel + (mfa_pill_inline ? (fmaxf(mfa_hdr_h, 18.0f) + 6.0f)
+                                                       : (mfa_hdr_h + 4.0f + 18.0f + 6.0f));
+  const char *mdesc = mfa_on ? "Protect your account with Authenticator App (TOTP), Passkeys, SMS, and backup codes."
+                             : "Add an extra layer of security with an Authenticator App (TOTP) or Passkeys.";
+  float mdesc_h = ccord_text_measure(r, mdesc, strlen(mdesc), &ss, sc_inner_w).y;
+  float mby_rel = mdesc_y_rel + mdesc_h + 10.0f;
+  const char *mfa_lbl = mfa_on ? "Manage 2FA & Keys" : "Enable 2FA";
+  float mfa_w = fminf(fmaxf(uis_label_width(ui, r, mfa_lbl), 144.0f), sc_inner_w);
+  float bkc_w = mfa_on ? fminf(fmaxf(uis_label_width(ui, r, "View Backup Codes"), 146.0f), sc_inner_w) : 0.0f;
+  bool mfa_stack_btns = mfa_on && (mfa_w + 8.0f + bkc_w > sc_inner_w);
+  float sec_h = mby_rel + bh_sm + (mfa_stack_btns ? (UIS_SP_2 + bh_sm) : 0.0f) + 16.0f;
+
   ccord_rect scard = {x, y, w, sec_h};
   uis_card(ui, r, scard);
 
   float sy = scard.y + 14.0f;
-  ccord_rect pw_btn = {scard.x + 16.0f, sy, 152.0f, bh_sm};
+  ccord_rect pw_btn = {scard.x + 16.0f, sy, pw_w, bh_sm};
   st_draw_button(ui, r, pw_btn, "Change Password", true);
   acct_add_hit(AH_CHANGE_PASSWORD, 0, nullptr, pw_btn);
   sy += bh_sm + 12.0f;
-  uis_divider(ui, r, scard.x + 16.0f, sy, scard.w - 32.0f);
+  uis_divider(ui, r, scard.x + 16.0f, sy, sc_inner_w);
   sy += 12.0f;
 
-  ccord_text_draw(r, "Multi-Factor Authentication", 27, scard.x + 16.0f, sy, &bt, 0.0f);
-  float mtw = ccord_text_measure(r, "Multi-Factor Authentication", 27, &bt, 0.0f).x;
-  acct_draw_pill(ui, r, scard.x + 24.0f + mtw, sy, mfa_on ? "Enabled" : "Disabled",
+  ccord_text_draw_ellipsis(r, mfa_hdr, strlen(mfa_hdr), scard.x + 16.0f, sy,
+                           mfa_pill_inline ? fmaxf(sc_inner_w - mpw - 8.0f, 0.0f) : sc_inner_w, &bt);
+  acct_draw_pill(ui, r,
+                 mfa_pill_inline ? (scard.x + 24.0f + mtw) : (scard.x + 16.0f),
+                 mfa_pill_inline ? sy : (sy + mfa_hdr_h + 4.0f),
+                 mfa_pill,
                  mfa_on ? COL(status_online) : COL(text_muted),
                  ui_alpha(mfa_on ? COL(status_online) : COL(text_muted), 0.16f), nullptr);
-  const char *mdesc = mfa_on ? "Protect your account with Authenticator App (TOTP), Passkeys, SMS, and backup codes."
-                             : "Add an extra layer of security with an Authenticator App (TOTP) or Passkeys.";
-  ccord_text_draw_ellipsis(r, mdesc, strlen(mdesc), scard.x + 16.0f, sy + 22.0f, scard.w - 32.0f, &ss);
-  float mby = sy + 46.0f;
-  float mfa_w = (mfa_on && compact) ? fminf(154.0f, floorf((scard.w - 40.0f) * 0.5f)) : 154.0f;
+  ccord_text_draw(r, mdesc, strlen(mdesc), scard.x + 16.0f, scard.y + mdesc_y_rel, &ss, sc_inner_w);
+  float mby = scard.y + mby_rel;
   ccord_rect mfa_btn = {scard.x + 16.0f, mby, mfa_w, bh_sm};
-  st_draw_button(ui, r, mfa_btn, mfa_on ? "Manage 2FA & Keys" : "Enable 2FA", !mfa_on);
+  st_draw_button(ui, r, mfa_btn, mfa_lbl, !mfa_on);
   acct_add_hit(AH_OPEN_MFA, 0, nullptr, mfa_btn);
   if (mfa_on) {
-    float bkc_w = compact ? fminf(146.0f, fmaxf(scard.w - 40.0f - mfa_w, 80.0f)) : 146.0f;
-    ccord_rect bkc_btn = {mfa_btn.x + mfa_btn.w + 8.0f, mby, bkc_w, bh_sm};
+    ccord_rect bkc_btn = mfa_stack_btns
+                             ? (ccord_rect){scard.x + 16.0f, mby + bh_sm + UIS_SP_2, bkc_w, bh_sm}
+                             : (ccord_rect){mfa_btn.x + mfa_btn.w + 8.0f, mby, bkc_w, bh_sm};
     st_draw_button(ui, r, bkc_btn, "View Backup Codes", false);
     acct_add_hit(AH_VIEW_BACKUP_CODES, 0, nullptr, bkc_btn);
   }
   y += sec_h + UIS_SP_5;
 
   // ---- 3. Devices & Account Status Card ----
-  ccord_text_draw(r, "DEVICES & ACCOUNT STATUS", 24, x, y, &ls, 0.0f);
+  ccord_text_draw_ellipsis(r, "DEVICES & ACCOUNT STATUS", 24, x, y, w, &ls);
   y += 18.0f;
-  float st_h = 2.0f * detail_row_h + 12.0f;
-  ccord_rect stcard = {x, y, w, st_h};
-  uis_card(ui, r, stcard);
-  float dy = stcard.y + 4.0f;
-  dy += draw_detail_row(ui, r, stcard.x + 14.0f, dy, stcard.w - 28.0f,
-                        "DEVICES & ACTIVE SESSIONS", "Review active logins and log out unrecognized sessions.",
-                        nullptr, COL(text_muted),
-                        nullptr, AH_NONE, false, nullptr, AH_NONE, false,
-                        "Open Devices ->", AH_OPEN_DEVICES, false);
-  uis_divider(ui, r, stcard.x + 14.0f, dy, stcard.w - 28.0f);
   ccord_account_standing_tier cur_tier = (st && st->loaded) ? st->tier : CCORD_STANDING_ALL_GOOD;
   char status_val[96];
   const char *age_str = (ap && ap->valid) ? (ap->nsfw_allowed ? "18+ Verified" : "Standard") : "Standard";
   snprintf(status_val, sizeof status_val, "Standing: %s  ·  Age Group: %s", standing_tier_label(cur_tier), age_str);
-  (void)draw_detail_row(ui, r, stcard.x + 14.0f, dy, stcard.w - 28.0f,
+  float dw = fmaxf(w - 28.0f, 80.0f);
+  float d0_h = measure_detail_row(ui, r, dw, "DEVICES & ACTIVE SESSIONS",
+                                  "Review active logins and log out unrecognized sessions.", nullptr,
+                                  nullptr, AH_NONE, false, nullptr, AH_NONE, false,
+                                  "Open Devices ->", AH_OPEN_DEVICES, false);
+  float d1_h = measure_detail_row(ui, r, dw, "ACCOUNT STANDING & AGE GROUP", status_val,
+                                  standing_tier_label(cur_tier),
+                                  nullptr, AH_NONE, false, nullptr, AH_NONE, false,
+                                  "View Standing ->", AH_OPEN_STANDING, false);
+  float st_h = 4.0f + d0_h + d1_h + 8.0f;
+  ccord_rect stcard = {x, y, w, st_h};
+  uis_card(ui, r, stcard);
+  float dy = stcard.y + 4.0f;
+  dy += draw_detail_row(ui, r, stcard.x + 14.0f, dy, dw,
+                        "DEVICES & ACTIVE SESSIONS", "Review active logins and log out unrecognized sessions.",
+                        nullptr, COL(text_muted),
+                        nullptr, AH_NONE, false, nullptr, AH_NONE, false,
+                        "Open Devices ->", AH_OPEN_DEVICES, false);
+  uis_divider(ui, r, stcard.x + 14.0f, dy, dw);
+  (void)draw_detail_row(ui, r, stcard.x + 14.0f, dy, dw,
                         "ACCOUNT STANDING & AGE GROUP", status_val,
                         standing_tier_label(cur_tier), standing_tier_color(ui, cur_tier),
                         nullptr, AH_NONE, false, nullptr, AH_NONE, false,
@@ -1097,71 +1371,121 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
   y += st_h + UIS_SP_5;
 
   // ---- 4. Saved Accounts Card ----
-  ccord_text_draw(r, "SAVED ACCOUNTS", 14, x, y + 6.0f, &ls, 0.0f);
-  A.add_btn = (ccord_rect){x + w - 126.0f, y, 126.0f, bh_sm};
+  float add_w = fminf(fmaxf(uis_label_width(ui, r, "Add Account"), 116.0f), w * 0.55f);
+  A.add_btn = (ccord_rect){x + w - add_w, y, add_w, bh_sm};
+  ccord_text_draw_ellipsis(r, "SAVED ACCOUNTS", 14, x, y + (bh_sm - ui_line_h(ui, ls.size)) * 0.5f,
+                           fmaxf(A.add_btn.x - x - UIS_SP_2, 0.0f), &ls);
   st_draw_button(ui, r, A.add_btn, "Add Account", false);
   acct_add_hit(AH_ADD_ACCOUNT, 0, nullptr, A.add_btn);
   y += bh_sm + 10.0f;
 
   size_t shown = ui->saved_account_count < SAVED_ACCOUNT_ROWS ? ui->saved_account_count : SAVED_ACCOUNT_ROWS;
   if (shown == 0) {
-    ccord_rect ec = {x, y, w, 46.0f};
+    float ec_h = fmaxf(46.0f, ui_line_h(ui, ss.size) + 28.0f);
+    ccord_rect ec = {x, y, w, ec_h};
     uis_card(ui, r, ec);
     ccord_text_draw_ellipsis(r, "No additional saved accounts in keyring switcher.", 49,
-                             ec.x + 14.0f, ec.y + 14.0f, ec.w - 28.0f, &ss);
-    y += 46.0f + UIS_SP_4;
+                             ec.x + 14.0f, ec.y + (ec_h - ui_line_h(ui, ss.size)) * 0.5f, ec.w - 28.0f, &ss);
+    y += ec_h + UIS_SP_4;
   } else {
     ccord_text_style rns = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_control, COL(text_normal));
     ccord_text_style ract = ui_style(ui, CCORD_FONT_BOLD, tk.fs_control, COL(brand));
+    float rw_nat = fmaxf(uis_label_width(ui, r, "Remove"), 78.0f);
+    float sw_nat = fmaxf(uis_label_width(ui, r, "Switch"), 72.0f);
+    float row_inner_w = fmaxf(w - 24.0f, 60.0f);
+    float name_lh = ui_line_h(ui, rns.size);
     for (size_t i = 0; i < shown; i++) {
       const ccord_ui_saved_account *sa = &ui->saved_accounts[i];
-      ccord_rect row = {x, y, w, bh + (ui->mobile_layout ? 10.0f : 6.0f)};
+      float rw = fminf(rw_nat, row_inner_w * 0.45f);
+      float sw = fminf(sw_nat, row_inner_w * 0.45f);
+      bool stack_row = (!sa->active && (rw + sw + 6.0f + 110.0f > row_inner_w));
+      float row_h = stack_row ? (10.0f + name_lh + 8.0f + bh_sm + 10.0f)
+                              : fmaxf(bh_sm + 14.0f, name_lh + 16.0f);
+      ccord_rect row = {x, y, w, row_h};
       A.saved_row[i] = row;
       uis_card(ui, r, row);
       if (sa->active) uis_list_row_fill(ui, r, row, (uis_state){.selected = true}, "sacc", (uint64_t)i);
       const char *name = sa->display_name[0] ? sa->display_name : (sa->username[0] ? sa->username : "Saved account");
       char line[160];
       snprintf(line, sizeof line, "%s%s", name, sa->active ? "  (active)" : "");
-      ccord_rect rbtn = {row.x + row.w - 78.0f - 8.0f, row.y + (row.h - bh_sm) * 0.5f, 78.0f, bh_sm};
-      ccord_rect sbtn = {rbtn.x - 72.0f - 6.0f, rbtn.y, 72.0f, bh_sm};
-      A.saved_switch[i] = sbtn;
-      A.saved_remove[i] = rbtn;
-      ccord_text_draw_ellipsis(r, line, strlen(line), row.x + 12.0f,
-                               row.y + (row.h - ui_line_h(ui, rns.size)) * 0.5f,
-                               fmaxf(sbtn.x - row.x - 16.0f, 60.0f), sa->active ? &ract : &rns);
-      if (!sa->active) {
+      if (stack_row) {
+        ccord_text_draw_ellipsis(r, line, strlen(line), row.x + 12.0f, row.y + 10.0f,
+                                 row_inner_w, sa->active ? &ract : &rns);
+        float sby = row.y + 10.0f + name_lh + 8.0f;
+        ccord_rect sbtn = {row.x + 12.0f, sby, sw, bh_sm};
+        ccord_rect rbtn = {sbtn.x + sw + 8.0f, sby, rw, bh_sm};
+        A.saved_switch[i] = sbtn;
+        A.saved_remove[i] = rbtn;
         st_draw_button(ui, r, sbtn, "Switch", false);
         acct_add_hit(AH_SAVED_SWITCH, (int)i, nullptr, sbtn);
+        st_draw_button(ui, r, rbtn, "Remove", false);
+        acct_add_hit(AH_SAVED_REMOVE, (int)i, nullptr, rbtn);
+      } else {
+        ccord_rect rbtn = {row.x + row.w - rw - 8.0f, row.y + (row.h - bh_sm) * 0.5f, rw, bh_sm};
+        ccord_rect sbtn = {rbtn.x - sw - 6.0f, rbtn.y, sw, bh_sm};
+        A.saved_switch[i] = sbtn;
+        A.saved_remove[i] = rbtn;
+        float text_right = sa->active ? rbtn.x : sbtn.x;
+        ccord_text_draw_ellipsis(r, line, strlen(line), row.x + 12.0f,
+                                 row.y + (row.h - name_lh) * 0.5f,
+                                 fmaxf(text_right - row.x - 16.0f, 0.0f), sa->active ? &ract : &rns);
+        if (!sa->active) {
+          st_draw_button(ui, r, sbtn, "Switch", false);
+          acct_add_hit(AH_SAVED_SWITCH, (int)i, nullptr, sbtn);
+        }
+        st_draw_button(ui, r, rbtn, "Remove", false);
+        acct_add_hit(AH_SAVED_REMOVE, (int)i, nullptr, rbtn);
       }
-      st_draw_button(ui, r, rbtn, "Remove", false);
-      acct_add_hit(AH_SAVED_REMOVE, (int)i, nullptr, rbtn);
       y += row.h + 6.0f;
     }
     y += UIS_SP_3;
   }
 
   // ---- 5. Standalone Discord Token (Collapsible Advanced Disclosure) ----
-  float tok_h = A.token_expanded ? (ui->mobile_layout ? 168.0f : 142.0f) : (ui->mobile_layout ? 58.0f : 48.0f);
+  const char *tt_lbl = A.token_expanded ? "Hide" : "Show";
+  float tt_w = fminf(fmaxf(uis_label_width(ui, r, tt_lbl), 76.0f), w * 0.35f);
+  float tok_hdr_h = bh_sm + 18.0f;
+  float tok_inner_w = fmaxf(w - 28.0f, 80.0f);
+  float tok_inp_h = ui->mobile_layout ? 42.0f : UIS_H_INPUT;
+  float pw_tok = fmaxf(uis_label_width(ui, r, "Paste"), 74.0f);
+  float sw_tok = fmaxf(uis_label_width(ui, r, "Save & Connect"), 142.0f);
+  float cw_tok = fmaxf(uis_label_width(ui, r, "Sign Out"), 96.0f);
+  bool tok_1row = (pw_tok + sw_tok + cw_tok + 12.0f <= tok_inner_w);
+  bool tok_2row_pair = (!tok_1row && (pw_tok + sw_tok + 6.0f <= tok_inner_w));
+  int tok_btn_rows = tok_1row ? 1 : (tok_2row_pair ? 2 : 3);
+  float tok_btns_h = (float)tok_btn_rows * bh_sm + (float)(tok_btn_rows - 1) * UIS_SP_2;
+  float tok_h = A.token_expanded ? (tok_hdr_h + tok_inp_h + 10.0f + tok_btns_h + 14.0f) : tok_hdr_h;
+
   ccord_rect tcard = {x, y, w, tok_h};
   uis_card(ui, r, tcard);
-  ccord_rect ttoggle = {tcard.x + tcard.w - 84.0f - 12.0f, tcard.y + 10.0f, 84.0f, bh_sm};
+  ccord_rect ttoggle = {tcard.x + tcard.w - tt_w - 12.0f, tcard.y + (tok_hdr_h - bh_sm) * 0.5f, tt_w, bh_sm};
   ccord_text_draw_ellipsis(r, "STANDALONE DISCORD TOKEN (ADVANCED)", 35,
-                           tcard.x + 14.0f, tcard.y + 16.0f, fmaxf(ttoggle.x - tcard.x - 20.0f, 80.0f), &ls);
-  st_draw_button(ui, r, ttoggle, A.token_expanded ? "Hide" : "Show", false);
+                           tcard.x + 14.0f, tcard.y + (tok_hdr_h - ui_line_h(ui, ls.size)) * 0.5f,
+                           fmaxf(ttoggle.x - (tcard.x + 14.0f) - UIS_SP_2, 0.0f), &ls);
+  st_draw_button(ui, r, ttoggle, tt_lbl, false);
   acct_add_hit(AH_TOKEN_TOGGLE, 0, nullptr, ttoggle);
   if (A.token_expanded) {
-    float tok_inp_h = ui->mobile_layout ? 42.0f : UIS_H_INPUT;
-    A.token_box = (ccord_rect){tcard.x + 14.0f, tcard.y + (ui->mobile_layout ? 58.0f : 50.0f), tcard.w - 28.0f, tok_inp_h};
+    A.token_box = (ccord_rect){tcard.x + 14.0f, tcard.y + tok_hdr_h, tok_inner_w, tok_inp_h};
     draw_input_field(ui, r, A.token_box, &ui->account_token_edit, ui->account_focus_field == 1, true,
                      "Paste Discord user token...");
     acct_add_hit(AH_TOKEN_BOX, 0, nullptr, A.token_box);
     float bty = A.token_box.y + tok_inp_h + 10.0f;
-    float pw = compact ? floorf((tcard.w - 40.0f) * 0.24f) : 74.0f;
-    float sw = compact ? floorf((tcard.w - 40.0f) * 0.46f) : 142.0f;
-    float cw = compact ? fmaxf(tcard.w - 40.0f - pw - sw, 64.0f) : 96.0f;
-    A.token_paste = (ccord_rect){tcard.x + 14.0f, bty, pw, bh_sm};
-    A.token_save = (ccord_rect){A.token_paste.x + pw + 6.0f, bty, sw, bh_sm};
-    A.token_clear = (ccord_rect){A.token_save.x + sw + 6.0f, bty, cw, bh_sm};
+    if (tok_1row) {
+      A.token_paste = (ccord_rect){tcard.x + 14.0f, bty, pw_tok, bh_sm};
+      A.token_save = (ccord_rect){A.token_paste.x + pw_tok + 6.0f, bty, sw_tok, bh_sm};
+      A.token_clear = (ccord_rect){A.token_save.x + sw_tok + 6.0f, bty, cw_tok, bh_sm};
+    } else if (tok_2row_pair) {
+      float p_w = floorf((tok_inner_w - 6.0f) * (pw_tok / (pw_tok + sw_tok)));
+      if (p_w < pw_tok) p_w = pw_tok;
+      float s_w = tok_inner_w - 6.0f - p_w;
+      A.token_paste = (ccord_rect){tcard.x + 14.0f, bty, p_w, bh_sm};
+      A.token_save = (ccord_rect){A.token_paste.x + p_w + 6.0f, bty, s_w, bh_sm};
+      A.token_clear = (ccord_rect){tcard.x + 14.0f, bty + bh_sm + UIS_SP_2, fminf(cw_tok, tok_inner_w), bh_sm};
+    } else {
+      A.token_paste = (ccord_rect){tcard.x + 14.0f, bty, tok_inner_w, bh_sm};
+      A.token_save = (ccord_rect){tcard.x + 14.0f, bty + bh_sm + UIS_SP_2, tok_inner_w, bh_sm};
+      A.token_clear = (ccord_rect){tcard.x + 14.0f, bty + 2.0f * (bh_sm + UIS_SP_2), tok_inner_w, bh_sm};
+    }
     st_draw_button(ui, r, A.token_paste, "Paste", false);
     st_draw_button(ui, r, A.token_save, "Save & Connect", true);
     st_draw_button(ui, r, A.token_clear, "Sign Out", false);
@@ -1172,19 +1496,24 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
   y += tok_h + UIS_SP_5;
 
   // ---- 6. Account Removal (Danger) Card ----
-  ccord_text_draw(r, "ACCOUNT REMOVAL", 15, x, y, &ls, 0.0f);
+  ccord_text_draw_ellipsis(r, "ACCOUNT REMOVAL", 15, x, y, w, &ls);
   y += 18.0f;
-  float dcard_h = ui->mobile_layout ? 108.0f : 96.0f;
+  const char *rnote = "Disabling your account means you can recover it at any time. Deleting is permanent.";
+  float rnote_h = ccord_text_measure(r, rnote, strlen(rnote), &ss, sc_inner_w).y;
+  float dis_w = fminf(fmaxf(uis_label_width(ui, r, "Disable Account"), 138.0f), sc_inner_w);
+  float del_w = fminf(fmaxf(uis_label_width(ui, r, "Delete Account"), 134.0f), sc_inner_w);
+  bool d_stack = (dis_w + 10.0f + del_w > sc_inner_w);
+  float dby_rel = 14.0f + rnote_h + 12.0f;
+  float dcard_h = dby_rel + bh_sm + (d_stack ? (UIS_SP_2 + bh_sm) : 0.0f) + 14.0f;
+
   ccord_rect dcard = {x, y, w, dcard_h};
   uis_card(ui, r, dcard);
   ccord_draw_rect(r, (ccord_rect){dcard.x, dcard.y + 8.0f, 3.0f, dcard.h - 16.0f}, COL(danger));
-  const char *rnote = "Disabling your account means you can recover it at any time. Deleting is permanent.";
-  ccord_text_draw_ellipsis(r, rnote, strlen(rnote), dcard.x + 16.0f, dcard.y + 14.0f, dcard.w - 32.0f, &ss);
-  float dis_w = compact ? fminf(138.0f, floorf((dcard.w - 42.0f) * 0.5f)) : 138.0f;
-  float del_w = compact ? fminf(134.0f, fmaxf(dcard.w - 42.0f - dis_w, 80.0f)) : 134.0f;
-  float dby = dcard.y + (ui->mobile_layout ? 54.0f : 48.0f);
+  ccord_text_draw(r, rnote, strlen(rnote), dcard.x + 16.0f, dcard.y + 14.0f, &ss, sc_inner_w);
+  float dby = dcard.y + dby_rel;
   ccord_rect dis_btn = {dcard.x + 16.0f, dby, dis_w, bh_sm};
-  ccord_rect del_btn = {dis_btn.x + dis_btn.w + 10.0f, dby, del_w, bh_sm};
+  ccord_rect del_btn = d_stack ? (ccord_rect){dcard.x + 16.0f, dby + bh_sm + UIS_SP_2, del_w, bh_sm}
+                               : (ccord_rect){dis_btn.x + dis_btn.w + 10.0f, dby, del_w, bh_sm};
   draw_danger_btn(ui, r, dis_btn, "Disable Account", false, false);
   draw_danger_btn(ui, r, del_btn, "Delete Account", true, false);
   acct_add_hit(AH_DISABLE_ACCOUNT, 0, nullptr, dis_btn);
@@ -1192,12 +1521,13 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
   y += dcard_h + UIS_SP_5;
 
   // ---- 7. Billing, Nitro, Shop & Web Settings Card ----
-  ccord_text_draw(r, "BILLING, NITRO, SHOP & WEB SETTINGS", 35, x, y, &ls, 0.0f);
+  ccord_text_draw_ellipsis(r, "BILLING, NITRO, SHOP & WEB SETTINGS", 35, x, y, w, &ls);
   y += 18.0f;
-  float web_h = w < 380.0f ? (2.0f * bh + 6.0f) : bh;
+  bool web_wrap = (w < 500.0f || ui->mobile_layout);
+  float web_h = web_wrap ? (2.0f * bh + 6.0f) : bh;
   for (int i = 0; i < 5; i++) {
     ccord_rect brc;
-    if (w < 380.0f) {
+    if (web_wrap) {
       float gap = 6.0f;
       int row = i < 3 ? 0 : 1;
       int col = i < 3 ? i : (i - 3);
@@ -1216,17 +1546,47 @@ static void draw_signed_in_account(ccord_ui *ui, ccord_renderer *r, const sgeom 
   y += web_h + UIS_SP_5;
 
   // ---- 8. Session Footer (Refresh & Sign Out) ----
-  float fx = x;
+  float rf_w = fmaxf(uis_label_width(ui, r, "Refresh"), 156.0f);
+  float so_w = fmaxf(uis_label_width(ui, r, "Sign out"), 132.0f);
   if (v->can_refresh) {
-    ccord_rect rf_btn = {fx, y, 156.0f, bh};
-    st_draw_button(ui, r, rf_btn, "Refresh", true);
-    acct_add_hit(AH_REFRESH, 0, nullptr, rf_btn);
-    fx += 156.0f + UIS_SP_3;
+    if (rf_w + UIS_SP_3 + so_w <= w) {
+      ccord_rect rf_btn = {x, y, rf_w, bh};
+      ccord_rect so_btn = {x + rf_w + UIS_SP_3, y, so_w, bh};
+      st_draw_button(ui, r, rf_btn, "Refresh", true);
+      acct_add_hit(AH_REFRESH, 0, nullptr, rf_btn);
+      st_draw_button(ui, r, so_btn, "Sign out", false);
+      acct_add_hit(AH_SIGN_OUT, 0, nullptr, so_btn);
+      y += bh + UIS_SP_4;
+    } else {
+      float min_rf = uis_label_width(ui, r, "Refresh");
+      float min_so = uis_label_width(ui, r, "Sign out");
+      if (min_rf + UIS_SP_2 + min_so <= w) {
+        float half = floorf((w - UIS_SP_2) * 0.5f);
+        float w1 = fmaxf(min_rf, half);
+        float w2 = fmaxf(min_so, w - UIS_SP_2 - w1);
+        ccord_rect rf_btn = {x, y, w1, bh};
+        ccord_rect so_btn = {x + w1 + UIS_SP_2, y, w2, bh};
+        st_draw_button(ui, r, rf_btn, "Refresh", true);
+        acct_add_hit(AH_REFRESH, 0, nullptr, rf_btn);
+        st_draw_button(ui, r, so_btn, "Sign out", false);
+        acct_add_hit(AH_SIGN_OUT, 0, nullptr, so_btn);
+        y += bh + UIS_SP_4;
+      } else {
+        ccord_rect rf_btn = {x, y, fminf(rf_w, w), bh};
+        ccord_rect so_btn = {x, y + bh + UIS_SP_2, fminf(so_w, w), bh};
+        st_draw_button(ui, r, rf_btn, "Refresh", true);
+        acct_add_hit(AH_REFRESH, 0, nullptr, rf_btn);
+        st_draw_button(ui, r, so_btn, "Sign out", false);
+        acct_add_hit(AH_SIGN_OUT, 0, nullptr, so_btn);
+        y += 2.0f * bh + UIS_SP_2 + UIS_SP_4;
+      }
+    }
+  } else {
+    ccord_rect so_btn = {x, y, fminf(so_w, w), bh};
+    st_draw_button(ui, r, so_btn, "Sign out", false);
+    acct_add_hit(AH_SIGN_OUT, 0, nullptr, so_btn);
+    y += bh + UIS_SP_4;
   }
-  ccord_rect so_btn = {fx, y, 132.0f, bh};
-  st_draw_button(ui, r, so_btn, "Sign out", false);
-  acct_add_hit(AH_SIGN_OUT, 0, nullptr, so_btn);
-  y += bh + UIS_SP_4;
 
   A.content_h = (y - start_y) + 20.0f;
 }
@@ -1285,7 +1645,7 @@ void st_draw_account(ccord_ui *ui, ccord_renderer *r, const sgeom *g)
   const char *tok_hdr = "STANDALONE DISCORD TOKEN ($XDG_CONFIG_HOME/ccord/token)";
   const char *tok_ph = "Paste Discord user token or press Ctrl+V...";
 #endif
-  ccord_text_draw(r, tok_hdr, strlen(tok_hdr), tbox.x, tbox.y - 15.0f, &ls, 0.0f);
+  ccord_text_draw_ellipsis(r, tok_hdr, strlen(tok_hdr), tbox.x, tbox.y - 15.0f, w, &ls);
   draw_input_field(ui, r, tbox, &ui->account_token_edit, ui->account_focus_field == 1, true, tok_ph);
   st_draw_button(ui, r, st_account_token_paste_rect(g), "Paste", false);
   st_draw_button(ui, r, st_account_token_save_rect(g), "Save & Connect", true);
@@ -1352,11 +1712,18 @@ void st_draw_account_overlays(ccord_ui *ui, ccord_renderer *r, const sgeom *g)
 
 // ---- Signed-in Account Click, Key & Hover Dispatch ----
 
+static ccord_rect acct_body_clip(const sgeom *g)
+{
+  if (!g) return A.clip_rect;
+  return (ccord_rect){g->content.x - 4.0f, g->content.y + 34.0f, g->content.w + 8.0f,
+                      fmaxf(g->content.h - 34.0f, 20.0f)};
+}
+
 int64_t st_account_hover_key(const ccord_ui *ui, const sgeom *g, float x, float y)
 {
-  (void)g;
   if (!ui || !ui->account_view.signed_in) return 0;
   if (st_account_modal_open()) return 150;
+  if (g && !ui_in_rect(x, y, acct_body_clip(g))) return 0;
   for (size_t i = A.nhits; i-- > 0;) {
     if (ui_in_rect(x, y, A.hits[i].rect)) return 160 + (int64_t)i;
   }
@@ -1365,12 +1732,12 @@ int64_t st_account_hover_key(const ccord_ui *ui, const sgeom *g, float x, float 
 
 bool st_account_handle_click(ccord_ui *ui, const sgeom *g, float x, float y)
 {
-  (void)g;
   if (!ui) return false;
   if (st_account_modal_open()) {
     return st_account_modal_handle_click(ui, x, y);
   }
   if (!ui->account_view.signed_in) return false;
+  if (g && !ui_in_rect(x, y, acct_body_clip(g))) return false;
 
   for (size_t i = A.nhits; i-- > 0;) {
     const acct_hit *h = &A.hits[i];

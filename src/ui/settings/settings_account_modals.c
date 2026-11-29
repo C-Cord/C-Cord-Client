@@ -832,8 +832,24 @@ void st_account_draw_modal(ccord_ui *ui, ccord_renderer *r)
   ccord_text_style inf_st = ui_style(ui, CCORD_FONT_REGULAR, tk.fs_caption, COL(brand));
 
   float sub_h = subtitle ? (ccord_text_measure(r, subtitle, strlen(subtitle), &sub_st, inner_w).y + UIS_SP_3) : 0.0f;
-  float qr_h = is_totp ? 168.0f : 0.0f;
-  float chips_h = (M.kind == ST_AMOD_MFA_CHALLENGE) ? (UIS_H_CHIP + UIS_SP_3) : 0.0f;
+  float qr_box_sz = 148.0f;
+  bool totp_stack = is_totp && (inner_w < 290.0f);
+  float qr_h = is_totp ? (totp_stack ? (qr_box_sz + 14.0f + 24.0f + 54.0f + 10.0f + UIS_H_BTN_SM + UIS_SP_3) : 168.0f) : 0.0f;
+  float chips_h = 0.0f;
+  if (M.kind == ST_AMOD_MFA_CHALLENGE) {
+    float cx = 0.0f;
+    int chip_rows = 1;
+    for (int i = 0; i < 4; i++) {
+      if (!(M.mfa_methods & k_mfa_bits[i])) continue;
+      float cw = fminf(uis_label_width(ui, r, k_mfa_labels[i]), inner_w);
+      if (cx > 0.0f && cx + cw > inner_w + 0.5f) {
+        cx = 0.0f;
+        chip_rows++;
+      }
+      cx += cw + UIS_SP_2;
+    }
+    chips_h = (float)chip_rows * UIS_H_CHIP + (float)(chip_rows - 1) * UIS_SP_2 + UIS_SP_3;
+  }
   float codes_h = M.showing_codes ? (fmaxf(1.0f, (float)((M.backup_count + 1u) / 2u)) * 28.0f + 44.0f) : 0.0f;
   float fields_h = M.showing_codes ? 0.0f : ((float)M.field_count * (18.0f + UIS_H_INPUT + UIS_SP_3));
   float info_h = M.info[0] ? (ccord_text_measure(r, M.info, strlen(M.info), &inf_st, inner_w).y + UIS_SP_2) : 0.0f;
@@ -868,8 +884,8 @@ void st_account_draw_modal(ccord_ui *ui, ccord_renderer *r)
 
   // TOTP QR Code + Manual Base32 Secret Key block
   if (is_totp) {
-    float qr_box_sz = 148.0f;
-    ccord_rect qbg = {x, y, qr_box_sz, qr_box_sz};
+    float qx = totp_stack ? (x + floorf((inner_w - qr_box_sz) * 0.5f)) : x;
+    ccord_rect qbg = {qx, y, qr_box_sz, qr_box_sz};
     ccord_draw_rrect(r, qbg, 6.0f, (ccord_color){255, 255, 255, 255});
     if (M.qr.valid) {
       float quiet = 12.0f;
@@ -886,27 +902,43 @@ void st_account_draw_modal(ccord_ui *ui, ccord_renderer *r)
         }
       }
     }
-    float rx = x + qr_box_sz + UIS_SP_4;
-    float rw = fmaxf(inner_w - qr_box_sz - UIS_SP_4, 110.0f);
-    ccord_text_draw(r, "MANUAL ENTRY KEY", 16, rx, y + 6.0f, &lbl_st, 0.0f);
-    ccord_rect kcard = {rx, y + 24.0f, rw, 54.0f};
-    uis_card(ui, r, kcard);
-    ccord_text_style ks = ui_style(ui, CCORD_FONT_BOLD, tk.fs_caption, COL(text_header));
-    ccord_text_draw(r, M.totp_secret, strlen(M.totp_secret), kcard.x + 8.0f, kcard.y + 8.0f, &ks, kcard.w - 16.0f);
-    M.aux_btn = (ccord_rect){rx, y + 88.0f, fminf(130.0f, rw), UIS_H_BTN_SM};
-    uis_button(ui, r, M.aux_btn, "Copy Key", UIS_BTN_SECONDARY, UIS_BTN_S_SM,
-               (uis_state){.hover = ui_in_rect(ui->mx, ui->my, M.aux_btn)}, "am_copy", 1);
+    if (totp_stack) {
+      float ky = y + qr_box_sz + 14.0f;
+      ccord_text_draw(r, "MANUAL ENTRY KEY", 16, x, ky, &lbl_st, 0.0f);
+      ccord_rect kcard = {x, ky + 18.0f, inner_w, 54.0f};
+      uis_card(ui, r, kcard);
+      ccord_text_style ks = ui_style(ui, CCORD_FONT_BOLD, tk.fs_caption, COL(text_header));
+      ccord_text_draw(r, M.totp_secret, strlen(M.totp_secret), kcard.x + 8.0f, kcard.y + 8.0f, &ks, kcard.w - 16.0f);
+      M.aux_btn = (ccord_rect){x, kcard.y + kcard.h + 10.0f, fminf(130.0f, inner_w), UIS_H_BTN_SM};
+      uis_button(ui, r, M.aux_btn, "Copy Key", UIS_BTN_SECONDARY, UIS_BTN_S_SM,
+                 (uis_state){.hover = ui_in_rect(ui->mx, ui->my, M.aux_btn)}, "am_copy", 1);
+    } else {
+      float rx = x + qr_box_sz + UIS_SP_4;
+      float rw = fmaxf(inner_w - qr_box_sz - UIS_SP_4, 110.0f);
+      ccord_text_draw(r, "MANUAL ENTRY KEY", 16, rx, y + 6.0f, &lbl_st, 0.0f);
+      ccord_rect kcard = {rx, y + 24.0f, rw, 54.0f};
+      uis_card(ui, r, kcard);
+      ccord_text_style ks = ui_style(ui, CCORD_FONT_BOLD, tk.fs_caption, COL(text_header));
+      ccord_text_draw(r, M.totp_secret, strlen(M.totp_secret), kcard.x + 8.0f, kcard.y + 8.0f, &ks, kcard.w - 16.0f);
+      M.aux_btn = (ccord_rect){rx, y + 88.0f, fminf(130.0f, rw), UIS_H_BTN_SM};
+      uis_button(ui, r, M.aux_btn, "Copy Key", UIS_BTN_SECONDARY, UIS_BTN_S_SM,
+                 (uis_state){.hover = ui_in_rect(ui->mx, ui->my, M.aux_btn)}, "am_copy", 1);
+    }
     y += qr_h;
   }
 
   // Unified 60003 MFA method selector chips
   if (M.kind == ST_AMOD_MFA_CHALLENGE) {
     float cx = x;
+    float cy = y;
     for (int i = 0; i < 4; i++) {
       if (!(M.mfa_methods & k_mfa_bits[i])) continue;
-      float cw = uis_label_width(ui, r, k_mfa_labels[i]);
-      if (cx + cw > x + inner_w) break;
-      ccord_rect crc = {cx, y, cw, UIS_H_CHIP};
+      float cw = fminf(uis_label_width(ui, r, k_mfa_labels[i]), inner_w);
+      if (cx > x && cx + cw > x + inner_w + 0.5f) {
+        cx = x;
+        cy += UIS_H_CHIP + UIS_SP_2;
+      }
+      ccord_rect crc = {cx, cy, cw, UIS_H_CHIP};
       M.mfa_chips[i] = crc;
       uis_chip(ui, r, crc, k_mfa_labels[i],
                (uis_state){.hover = ui_in_rect(ui->mx, ui->my, crc), .selected = M.mfa_method_idx == i},
@@ -968,7 +1000,7 @@ void st_account_draw_modal(ccord_ui *ui, ccord_renderer *r)
 
   // Footer
   if (M.showing_codes || (M.kind == ST_AMOD_DELETE_ACCT && M.field_count == 0)) {
-    float cw = fmaxf(uis_label_width(ui, r, "Close"), 88.0f);
+    float cw = fminf(fmaxf(uis_label_width(ui, r, "Close"), 88.0f), inner_w);
     M.cancel_btn = uis_modal_footer_button(box, 0, cw);
     M.submit_btn = (ccord_rect){0};
     uis_button(ui, r, M.cancel_btn, "Close", UIS_BTN_PRIMARY, UIS_BTN_S_MD,
@@ -977,6 +1009,12 @@ void st_account_draw_modal(ccord_ui *ui, ccord_renderer *r)
     const char *sl = M.pending ? "Working..." : submit_lbl;
     float sw = fmaxf(uis_label_width(ui, r, sl), 96.0f);
     float cw = fmaxf(uis_label_width(ui, r, "Cancel"), 82.0f);
+    if (cw + sw + UIS_SP_2 > inner_w) {
+      float avail = fmaxf(inner_w - UIS_SP_2, 80.0f);
+      float tot = cw + sw;
+      cw = floorf(avail * (cw / tot));
+      sw = avail - cw;
+    }
     M.submit_btn = uis_modal_footer_button(box, 0, sw);
     M.cancel_btn = (ccord_rect){M.submit_btn.x - UIS_SP_2 - cw, M.submit_btn.y, cw, UIS_H_BTN};
     uis_button(ui, r, M.cancel_btn, "Cancel", UIS_BTN_SECONDARY, UIS_BTN_S_MD,
