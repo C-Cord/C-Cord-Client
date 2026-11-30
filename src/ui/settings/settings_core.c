@@ -238,6 +238,31 @@ SDL_Scancode st_key_to_scancode(ccord_key k)
   }
 }
 
+SDL_Scancode st_event_scancode(const ccord_input_event *ev)
+{
+  if (!ev) return SDL_SCANCODE_UNKNOWN;
+  if (ev->key == CCORD_KEY_ESCAPE || ev->scancode == SDL_SCANCODE_ESCAPE) return SDL_SCANCODE_UNKNOWN;
+  if (ev->scancode > 0 && ev->scancode < SDL_SCANCODE_COUNT) return (SDL_Scancode)ev->scancode;
+  return st_key_to_scancode(ev->key);
+}
+
+bool st_scancode_is_modifier(SDL_Scancode sc)
+{
+  switch (sc) {
+    case SDL_SCANCODE_LCTRL:
+    case SDL_SCANCODE_RCTRL:
+    case SDL_SCANCODE_LSHIFT:
+    case SDL_SCANCODE_RSHIFT:
+    case SDL_SCANCODE_LALT:
+    case SDL_SCANCODE_RALT:
+    case SDL_SCANCODE_LGUI:
+    case SDL_SCANCODE_RGUI:
+      return true;
+    default:
+      return false;
+  }
+}
+
 void st_ptt_binding_name(const ccord_ui *ui, char *out, size_t cap)
 {
   if (ui->settings_ptt_scancode <= 0 || ui->settings_ptt_scancode >= SDL_SCANCODE_COUNT) {
@@ -278,19 +303,24 @@ void st_keybind_name(int scancode, uint8_t mods, char *out, size_t cap)
 bool ui_keybind_match(const ccord_ui *ui, int which, const ccord_input_event *ev)
 {
   if (!ui || !ev || ev->type != CCORD_IN_KEY_DOWN) return false;
+  SDL_Scancode ev_sc = st_event_scancode(ev);
+  if (ev_sc == SDL_SCANCODE_UNKNOWN) return false;
   if (which == CCORD_UI_KEYBIND_PTT) {
     if (ui->settings_voice_mode != 1) return false;
     int sc = ui->settings_ptt_scancode;
     if (sc <= 0 || sc >= SDL_SCANCODE_COUNT) return false;
-    if (st_key_to_scancode(ev->key) != (SDL_Scancode)sc) return false;
-    if ((ev->mods & (CCORD_MOD_CTRL | CCORD_MOD_ALT | CCORD_MOD_SUPER)) != 0) return false;
+    if (ev_sc != (SDL_Scancode)sc) return false;
+    if (!st_scancode_is_modifier((SDL_Scancode)sc) &&
+        (ev->mods & (CCORD_MOD_CTRL | CCORD_MOD_ALT | CCORD_MOD_SUPER)) != 0) {
+      return false;
+    }
     if (ui->edit.len > 0 || ui->editing_message != CCORD_ID_NONE) return false;
     return true;
   }
   if (which < 0 || which >= 3) return false;
   int sc = ui->settings_keybinds[which].scancode;
   if (sc <= 0 || sc >= SDL_SCANCODE_COUNT) return false;
-  if (st_key_to_scancode(ev->key) != (SDL_Scancode)sc) return false;
+  if (ev_sc != (SDL_Scancode)sc) return false;
   uint8_t mods = ev->mods & (CCORD_MOD_CTRL | CCORD_MOD_SHIFT | CCORD_MOD_ALT | CCORD_MOD_SUPER);
   if (mods != ui->settings_keybinds[which].mods) return false;
   // A bare-key bind must not steal composer typing or message edits.

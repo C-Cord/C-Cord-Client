@@ -304,6 +304,32 @@ static void test_ptt_capture(void)
   key(CCORD_KEY_T, 0);
   CT_CHECK(F.ui->settings_ptt_scancode == SDL_SCANCODE_T);
 
+  // Rebind using raw physical SDL scancodes not in ccord_key (Space, Grave, Left Alt, F5).
+  static const SDL_Scancode raw_codes[4] = {
+    SDL_SCANCODE_SPACE, SDL_SCANCODE_GRAVE, SDL_SCANCODE_LALT, SDL_SCANCODE_F5,
+  };
+  static const uint8_t raw_mods[4] = {0, 0, CCORD_MOD_ALT, 0};
+  for (int ri = 0; ri < 4; ri++) {
+    click(ptt.x + 20.0f, ptt.y + 12.0f);
+    CT_CHECK(F.ui->account_focus_field == 5);
+    ccord_input_event raw_ev = {
+      .type = CCORD_IN_KEY_DOWN,
+      .key = CCORD_KEY_UNKNOWN,
+      .scancode = (int)raw_codes[ri],
+      .mods = raw_mods[ri],
+    };
+    send(raw_ev);
+    frame(1);
+    CT_CHECK(F.ui->settings_ptt_scancode == (int)raw_codes[ri]);
+    CT_CHECK(F.ui->account_focus_field == 0);
+    CT_CHECK(ui_keybind_match(F.ui, CCORD_UI_KEYBIND_PTT, &raw_ev));
+  }
+
+  // Rebind back to T before checking cancel-on-click-away.
+  click(ptt.x + 20.0f, ptt.y + 12.0f);
+  key(CCORD_KEY_T, 0);
+  CT_CHECK(F.ui->settings_ptt_scancode == SDL_SCANCODE_T);
+
   // Arming then clicking elsewhere cancels capture without binding.
   click(ptt.x + 20.0f, ptt.y + 12.0f);
   CT_CHECK(F.ui->account_focus_field == 5);

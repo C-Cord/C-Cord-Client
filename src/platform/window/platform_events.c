@@ -304,8 +304,9 @@ static bool translate(ccord_platform *p, const SDL_Event *e, ccord_input_event *
       platform_reconcile_focus(p);
       out->type = CCORD_IN_KEY_DOWN;
       out->key = translate_key(e->key.key);
+      out->scancode = (int)e->key.scancode;
       out->mods = translate_mods(e->key.mod);
-      return out->key != CCORD_KEY_UNKNOWN;
+      return out->key != CCORD_KEY_UNKNOWN || (out->scancode > 0 && !e->key.repeat);
     case SDL_EVENT_TEXT_INPUT: {
       platform_reconcile_focus(p);
       size_t n = e->text.text ? strlen(e->text.text) : 0;

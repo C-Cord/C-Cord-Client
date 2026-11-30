@@ -204,14 +204,20 @@ static void draw_voice(ccord_ui *ui, ccord_renderer *r, const sgeom *g)
   draw_device_row(ui, r, &gv, 9, "CAMERA", st_voice_camera_name(ui));
   // Push to Talk key: live capture. While armed the button prompts for a key press.
   char binding[64];
+  bool ptt_unbound = ui->settings_voice_mode == 1 &&
+                     (ui->settings_ptt_scancode <= 0 || ui->settings_ptt_scancode >= SDL_SCANCODE_COUNT);
   if (st_s_ptt_armed) snprintf(binding, sizeof binding, "Press a key...");
+  else if (ptt_unbound) snprintf(binding, sizeof binding, "Not bound (click to bind)");
   else st_ptt_binding_name(ui, binding, sizeof binding);
   draw_device_row(ui, r, &gv, 10, "PUSH TO TALK KEY", binding);
   bool vad = ui->settings_voice_mode == 0;
   draw_volume_row(ui, r, &gv, 11, "INPUT SENSITIVITY", ui->settings_vad_sensitivity, "", !vad);
   if (!vad) {
-    ccord_text_style ns = ui_style(ui, CCORD_FONT_REGULAR, uis_tokens_of(ui).fs_control, COL(text_muted));
-    const char *note = "Push to Talk is active; the mic opens while the bound key is held.";
+    ccord_text_style ns = ui_style(ui, CCORD_FONT_REGULAR, uis_tokens_of(ui).fs_control,
+                                   ptt_unbound ? COL(status_idle) : COL(text_muted));
+    const char *note = ptt_unbound
+                         ? "Push to Talk has no key bound — mic will not transmit until you bind a key or switch to Voice Activity."
+                         : "Push to Talk is active; the mic opens while the bound key is held.";
     ccord_text_draw_ellipsis(r, note, strlen(note), gv.content.x,
                              st_row_y(&gv, 11) + (gv.mobile ? 62.0f : 40.0f), gv.content.w - 60.0f, &ns);
   }

@@ -117,6 +117,7 @@ static bool handle_page_controls(ccord_ui *ui, const sgeom *g, float x, float y)
         if (ui_in_rect(x, y, st_chips_rect(g, 4, i, 2))) {
           ui->settings_voice_mode = i;
           st_voice_config_apply(ui);
+          if (ui->d.host.keybinds_changed) ui->d.host.keybinds_changed(ui->d.host.ud);
           return true;
         }
       }
@@ -1032,15 +1033,17 @@ bool ui_settings_handle(ccord_ui *ui, const ccord_input_event *ev)
     }
   }
   if (st_s_ptt_armed && ui->settings_page == SP_VOICE) {
-    // Live keybind capture: the next key press binds Push to Talk. Escape never arrives here
-    // (ui.c closes the modal with it); the stale-armed cleanup above handles that path.
+    // Live keybind capture: the next key press binds Push to Talk (accepts any physical SDL
+    // scancode including Space, Grave, Alt/Ctrl/Shift, CapsLock, F-keys, digits, and all letters).
+    // Escape never arrives here (ui.c closes the modal with it); stale-armed cleanup handles that.
     if (ev->type == CCORD_IN_KEY_DOWN) {
-      SDL_Scancode sc = st_key_to_scancode(ev->key);
+      SDL_Scancode sc = st_event_scancode(ev);
       if (sc != SDL_SCANCODE_UNKNOWN) {
         ui->settings_ptt_scancode = (int)sc;
         st_s_ptt_armed = false;
         ui->account_focus_field = 0;
         st_settings_save(ui);
+        if (ui->d.host.keybinds_changed) ui->d.host.keybinds_changed(ui->d.host.ud);
       }
       ui->dirty = true;
       return true;
@@ -1051,10 +1054,10 @@ bool ui_settings_handle(ccord_ui *ui, const ccord_input_event *ev)
     }
   }
   if (st_s_kb_armed >= 0 && ui->settings_page == SP_KEYBINDS) {
-    // Live capture for Mute / Deafen / Quick Switcher: the next key press binds scancode + mods.
+    // Live capture for Mute / Deafen / Quick Switcher: the next non-modifier key press binds scancode + mods.
     if (ev->type == CCORD_IN_KEY_DOWN) {
-      SDL_Scancode sc = st_key_to_scancode(ev->key);
-      if (sc != SDL_SCANCODE_UNKNOWN) {
+      SDL_Scancode sc = st_event_scancode(ev);
+      if (sc != SDL_SCANCODE_UNKNOWN && !st_scancode_is_modifier(sc)) {
         ui->settings_keybinds[st_s_kb_armed].scancode = (int)sc;
         ui->settings_keybinds[st_s_kb_armed].mods =
             ev->mods & (CCORD_MOD_CTRL | CCORD_MOD_SHIFT | CCORD_MOD_ALT | CCORD_MOD_SUPER);

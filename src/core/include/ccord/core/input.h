@@ -33,6 +33,7 @@ typedef struct ccord_input_event {
   uint8_t clicks;      // 1 single, 2 double
   uint8_t mods;        // CCORD_MOD_* bit set
   ccord_key key;
+  int scancode;        // KEY_DOWN: physical SDL scancode (0 when unset)
   float x, y;          // MOUSE_*/TOUCH_*: logical px. RESIZE: x=width y=height (logical px). WHEEL: x,y = pointer pos
   float wheel;         // WHEEL: positive = scroll content up (towards older messages), in "notches" (1.0 = one notch)
                        // KEYBOARD_INSET: logical px height of on-screen soft keyboard (0 when hidden)

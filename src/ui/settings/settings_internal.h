@@ -200,6 +200,8 @@ extern const char *const st_k_voice_mode[2];
 extern const char *const st_k_web_labels[5];
 extern const char *const st_k_web_urls[5];
 SDL_Scancode st_key_to_scancode(ccord_key k);
+SDL_Scancode st_event_scancode(const ccord_input_event *ev);
+bool st_scancode_is_modifier(SDL_Scancode sc);
 void st_keybind_name(int scancode, uint8_t mods, char *out, size_t cap);
 ccord_rect st_keybind_rect(const sgeom *g, int row);
 ccord_rect st_login_card_rect(const ccord_ui *ui);
