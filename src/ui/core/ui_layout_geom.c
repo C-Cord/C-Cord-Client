@@ -1267,9 +1267,11 @@ void ui_compute_layout(ccord_ui *ui)
       ui->layout.message_area.y += rpb_h;
       ui->layout.message_area.h -= rpb_h;
     }
-    if (ui_call_bar_active(ui)) {
-      ui->layout.message_area.y += UI_CALL_BAR_H;
-      ui->layout.message_area.h -= UI_CALL_BAR_H;
+    float call_h = ui_call_strip_height_for(ui, ui->layout.message_area.h);
+    ui->built_call_strip_h = call_h;
+    if (call_h > 0.0f) {
+      ui->layout.message_area.y += call_h;
+      ui->layout.message_area.h -= call_h;
     }
     return;
   }
@@ -1339,11 +1341,14 @@ void ui_compute_layout(ccord_ui *ui)
       ui->layout.member_list.h -= rpb_h;
     }
   }
-  // The active DM call bar owns the top strip of the message area (ui_call_draw paints it there);
-  // insetting the layout keeps the timeline, its scrollbar and the text cursor below the bar.
-  if (ui_call_bar_active(ui)) {
-    ui->layout.message_area.y += UI_CALL_BAR_H;
-    ui->layout.message_area.h -= UI_CALL_BAR_H;
+  // The DM/Group DM call preview panel or compact active DM call bar owns the top strip of the message
+  // area (ui_call_draw_panel paints it there); insetting the layout keeps the timeline, its scrollbar
+  // and the text cursor cleanly below it.
+  float call_h = ui_call_strip_height_for(ui, ui->layout.message_area.h);
+  ui->built_call_strip_h = call_h;
+  if (call_h > 0.0f) {
+    ui->layout.message_area.y += call_h;
+    ui->layout.message_area.h -= call_h;
   }
 }
 

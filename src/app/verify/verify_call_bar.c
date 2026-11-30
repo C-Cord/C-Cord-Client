@@ -175,8 +175,10 @@ int ccord_verify_call_bar_slice(const ccord_verify_ui_parity_ctx *ctx)
   if (ccord_session_select_guild(ctx->session, CCORD_DM_GUILD_ID, &err) != CCORD_OK)
     return cb_fail("setup", err.message);
   cb_frames(&m, 2);
-  if (ccord_mock_push_incoming_call(ctx->transport, CB_PEER, &m.channel, &err) != CCORD_OK)
+  if (ccord_transport_open_dm(ctx->transport, CB_PEER, &err) != CCORD_OK)
     return cb_fail("setup", err.message);
+  cb_frames(&m, 4);
+  m.channel = 900000u + CB_PEER;
   for (int i = 0; i < CB_MSGS; i++) {
     char txt[64];
     snprintf(txt, sizeof txt, "call-bar probe message %d", i);
@@ -187,17 +189,38 @@ int ccord_verify_call_bar_slice(const ccord_verify_ui_parity_ctx *ctx)
   if (ccord_session_select_channel(ctx->session, m.channel, &err) != CCORD_OK) return cb_fail("setup", err.message);
   cb_frames(&m, 4);
 
-  // Ringing (incoming call, not yet joined): the bar is not shown, so the timeline keeps its no-call top.
-  const ccord_call_state *ring = ccord_session_incoming_call(ctx->session);
-  CB_CHECK(&m, "ringing call present", ring && ring->channel_id == m.channel, "incoming call did not ring");
+  // Baseline with no call: no bar or preview strip, timeline starts right below the header.
   for (int s = 0; s < 2; s++) {
     cb_resize(&m, sizes[s].w, sizes[s].h);
     ma_nocall[s] = ui_rect(ui->layout.message_area);
     char nm[96];
-    snprintf(nm, sizeof nm, "%s ringing has no bar strip", sizes[s].tag);
-    CB_CHECK(&m, nm, !ui_call_bar_active(ui) && ui_call_bar_rect(ui).w == 0.0f, "bar shown while only ringing");
-    snprintf(nm, sizeof nm, "%s ringing timeline sane", sizes[s].tag);
+    snprintf(nm, sizeof nm, "%s no-call has no strip", sizes[s].tag);
+    CB_CHECK(&m, nm, !ui_call_bar_active(ui) && !ui_call_preview_active(ui) && ui_call_bar_rect(ui).w == 0.0f,
+             "strip shown before call started");
+    snprintf(nm, sizeof nm, "%s no-call timeline sane", sizes[s].tag);
     CB_CHECK(&m, nm, ma_nocall[s].w > 0.0f && ma_nocall[s].h > 0.0f, "no timeline rect");
+  }
+
+  // Incoming call in this DM: the in-channel call preview panel reserves space above the timeline
+  // while self is still not connected (ui_call_bar_active remains false until accepted).
+  ccord_id ring_ch = 0;
+  if (ccord_mock_push_incoming_call(ctx->transport, CB_PEER, &ring_ch, &err) != CCORD_OK)
+    return cb_fail("setup", err.message);
+  cb_frames(&m, 4);
+  const ccord_call_state *ring = ccord_session_incoming_call(ctx->session);
+  CB_CHECK(&m, "ringing call present", ring && ring->channel_id == m.channel, "incoming call did not ring");
+  for (int s = 0; s < 2; s++) {
+    cb_resize(&m, sizes[s].w, sizes[s].h);
+    ccord_rect bar = ui_call_bar_rect(ui);
+    ccord_rect ma = ui_rect(ui->layout.message_area);
+    ccord_rect hdr = ui_rect(ui->layout.chat_header);
+    char nm[96];
+    snprintf(nm, sizeof nm, "%s ringing preview present", sizes[s].tag);
+    CB_CHECK(&m, nm, !ui_call_bar_active(ui) && ui_call_preview_active(ui) && bar.w > 0.0f && bar.h > UI_CALL_BAR_H,
+             "ringing DM call preview panel missing");
+    snprintf(nm, sizeof nm, "%s ringing preview disjoint", sizes[s].tag);
+    CB_CHECK(&m, nm, !cb_overlap(bar, ma) && bar.y >= hdr.y + hdr.h - CB_EPS && bar.y + bar.h <= ma.y + CB_EPS,
+             "ringing call preview overlaps header or timeline");
   }
 
   // Accept through the real ring banner button.
@@ -222,7 +245,8 @@ int ccord_verify_call_bar_slice(const ccord_verify_ui_parity_ctx *ctx)
     CB_CHECK(&m, nm, fabsf((ma.y + ma.h) - (ma_nocall[s].y + ma_nocall[s].h)) < CB_EPS, "timeline bottom edge moved");
   }
 
-  // Leave through the real bar button: the timeline top returns to its no-call value.
+  // Leave through the real Disconnect button, then end the remote side of the call: the timeline top
+  // returns to its exact no-call value.
   cb_resize(&m, sizes[0].w, sizes[0].h);
   cb_frames(&m, 2);
   ui_voice_surfaces_get_debug(ui, &d);
@@ -230,6 +254,9 @@ int ccord_verify_call_bar_slice(const ccord_verify_ui_parity_ctx *ctx)
   cb_click(&m, d.call_bar_leave);
   cb_frames(&m, 4);
   CB_CHECK(&m, "left the call", !ui_call_bar_active(ui), "Leave did not end the call");
+  if (ccord_mock_end_call(ctx->transport, m.channel, &err) != CCORD_OK)
+    return cb_fail("teardown", err.message);
+  cb_frames(&m, 4);
   for (int s = 0; s < 2; s++) {
     cb_resize(&m, sizes[s].w, sizes[s].h);
     ccord_rect ma = ui_rect(ui->layout.message_area);

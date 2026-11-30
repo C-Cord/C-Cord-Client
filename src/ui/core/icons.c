@@ -82,6 +82,9 @@ void ui_icon_chevron(ccord_renderer *r, float cx, float cy, float size, icon_dir
   if (dir == ICON_DOWN) {
     ccord_draw_line(r, (ccord_vec2){cx - s * 0.7f, cy - s * 0.32f}, (ccord_vec2){cx, cy + s * 0.38f}, t, c);
     ccord_draw_line(r, (ccord_vec2){cx, cy + s * 0.38f}, (ccord_vec2){cx + s * 0.7f, cy - s * 0.32f}, t, c);
+  } else if (dir == ICON_UP) {
+    ccord_draw_line(r, (ccord_vec2){cx - s * 0.7f, cy + s * 0.32f}, (ccord_vec2){cx, cy - s * 0.38f}, t, c);
+    ccord_draw_line(r, (ccord_vec2){cx, cy - s * 0.38f}, (ccord_vec2){cx + s * 0.7f, cy + s * 0.32f}, t, c);
   } else {
     ccord_draw_line(r, (ccord_vec2){cx - s * 0.32f, cy - s * 0.7f}, (ccord_vec2){cx + s * 0.38f, cy}, t, c);
     ccord_draw_line(r, (ccord_vec2){cx + s * 0.38f, cy}, (ccord_vec2){cx - s * 0.32f, cy + s * 0.7f}, t, c);

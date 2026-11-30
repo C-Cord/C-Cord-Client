@@ -401,11 +401,17 @@ ccord_id ui_view_index(const ccord_ui *ui, size_t i);   // timeline index -> sto
 size_t ui_view_count(const ccord_ui *ui);
 void ui_rebuild_view(ccord_ui *ui, bool force);
 
-// ---- ui_call.c: active DM call bar ----
-// True while self is in a DM call whose channel is known: the layout reserves UI_CALL_BAR_H above
-// the message area and ui_call_draw paints the bar in that strip.
+// ---- ui_call.c: active DM call bar & in-channel DM/Group DM call preview panel ----
+// ui_call_bar_active is true while self is connected to a DM call whose channel is known.
+// ui_call_preview_active is true while viewing a DM/Group DM with an active/incoming call (expanded).
+// The layout reserves ui_call_strip_height_for(ui, avail_h) above the message area and ui_call_draw_panel
+// paints either the Discord-like call preview panel or the compact 36 px call bar in that strip.
 bool ui_call_bar_active(const ccord_ui *ui);
-ccord_rect ui_call_bar_rect(const ccord_ui *ui);   // the reserved strip; zero size when no call bar
+bool ui_call_preview_active(const ccord_ui *ui);
+float ui_call_strip_height_for(const ccord_ui *ui, float avail_h);
+ccord_rect ui_call_bar_rect(const ccord_ui *ui);   // the reserved strip; zero size when none
+ccord_id ui_call_participant_at(const ccord_ui *ui, float x, float y);
+void ui_call_draw_panel(ccord_ui *ui, ccord_renderer *r);
 
 // ---- draw_chat.c: shared scrollable-list chrome ----
 // Fading track + thumb for any clipped list (the timeline has its own vlist-backed variant).
@@ -435,7 +441,7 @@ void ui_draw_channel_list_tooltip(ccord_ui *ui, ccord_renderer *r);
 void ui_draw_user_panel(ccord_ui *ui, ccord_renderer *r);
 
 // ---- icons.c ----
-typedef enum icon_dir : uint8_t { ICON_DOWN, ICON_RIGHT } icon_dir;
+typedef enum icon_dir : uint8_t { ICON_DOWN, ICON_RIGHT, ICON_UP } icon_dir;
 void ui_icon_hash(ccord_renderer *r, float cx, float cy, float size, ccord_color c);
 void ui_icon_speaker(ccord_renderer *r, float cx, float cy, float size, ccord_color c);
 void ui_icon_lock(ccord_renderer *r, float cx, float cy, float size, ccord_color c, ccord_color bg);

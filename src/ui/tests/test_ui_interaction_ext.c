@@ -558,33 +558,42 @@ static void test_stage_tiles_scroll_thumb(void)
   frame(2);
 }
 
-// The active DM call bar reserves a 36px strip above the message area: the timeline starts below it,
-// the pointer over the bar is never a text cursor, and pressing the bar never starts a chat selection.
+// The DM call preview panel (in the call channel) and compact 36px call bar (on other channels)
+// reserve space above the message area: the timeline starts below it, the pointer over it is never
+// a text cursor, and pressing it never starts a chat selection.
 static void test_call_bar_inset_and_cursor(void)
 {
   ccord_error err;
   CT_CHECK(ccord_session_select_guild(F.session, CCORD_DM_GUILD_ID, &err) == CCORD_OK);
   frame(2);
-  ccord_id call_ch = 0;
-  CT_CHECK(ccord_mock_push_incoming_call(F.transport, 1002u, &call_ch, &err) == CCORD_OK);
+  CT_CHECK(ccord_transport_open_dm(F.transport, 1002u, &err) == CCORD_OK);
   frame(3);
-  CT_CHECK(ccord_session_select_channel(F.session, call_ch, &err) == CCORD_OK);
+  ccord_id dm_ch = 900000u + 1002u;
+  CT_CHECK(ccord_session_select_channel(F.session, dm_ch, &err) == CCORD_OK);
   frame(2);
   ccord_rect ma_before = ui_rect(F.ui->layout.message_area);
+  CT_CHECK(!ui_call_bar_active(F.ui) && !ui_call_preview_active(F.ui));
+
+  ccord_id call_ch = 0;
+  CT_CHECK(ccord_mock_push_incoming_call(F.transport, 1002u, &call_ch, &err) == CCORD_OK);
+  CT_CHECK(call_ch == dm_ch);
+  frame(3);
   CT_CHECK(!ui_call_bar_active(F.ui));
+  CT_CHECK(ui_call_preview_active(F.ui));
 
   ui_voice_surfaces_debug d = vsdbg();
   CT_CHECK(d.ring_visible && d.ring_accept.w > 0.0f);
+  CT_CHECK(d.call_preview_visible && d.call_preview_join.w > 0.0f);
   click(d.ring_accept.x + d.ring_accept.w * 0.5f, d.ring_accept.y + d.ring_accept.h * 0.5f);
   frame(3);
-  CT_CHECK(ui_call_bar_active(F.ui));
+  CT_CHECK(ui_call_bar_active(F.ui) && ui_call_preview_active(F.ui));
   ccord_rect ma = ui_rect(F.ui->layout.message_area);
-  CT_CHECK(fabsf(ma.y - (ma_before.y + UI_CALL_BAR_H)) < 0.5f);
-  CT_CHECK(fabsf(ma.h - (ma_before.h - UI_CALL_BAR_H)) < 0.5f);
   ccord_rect bar = ui_call_bar_rect(F.ui);
-  CT_CHECK(bar.h == UI_CALL_BAR_H && bar.y + bar.h <= ma.y + 0.5f);
+  CT_CHECK(bar.h > UI_CALL_BAR_H && bar.y + bar.h <= ma.y + 0.5f);
+  CT_CHECK(fabsf(ma.y - (ma_before.y + bar.h)) < 0.5f);
+  CT_CHECK(fabsf(ma.h - (ma_before.h - bar.h)) < 0.5f);
 
-  // Over the bar the cursor is a button pointer, never the text I-beam.
+  // Over the call preview panel the cursor is a pointer, never the text I-beam.
   float bx = bar.x + 60.0f, by = bar.y + bar.h * 0.5f;
   mouse(CCORD_IN_MOUSE_MOVE, 0, bx, by);
   frame(1);
@@ -621,18 +630,32 @@ static void test_call_bar_inset_and_cursor(void)
   remove_message(call_ch, cur_mid);
   frame(1);
 
-  // Pressing on the bar must not begin a chat text selection.
+  // Pressing on the panel must not begin a chat text selection.
   mouse(CCORD_IN_MOUSE_DOWN, 1, bx, by);
   CT_CHECK(F.ui->drag != DRAG_CHAT_SELECT);
   mouse(CCORD_IN_MOUSE_UP, 1, bx, by);
   frame(1);
 
-  // Leaving removes the inset entirely.
+  // Browsing another guild shrinks the call surface to the compact 36px call bar.
+  CT_CHECK(ccord_session_select_guild(F.session, 2001, &err) == CCORD_OK);
+  frame(2);
+  CT_CHECK(ui_call_bar_active(F.ui) && !ui_call_preview_active(F.ui));
+  ccord_rect compact = ui_call_bar_rect(F.ui);
+  CT_CHECK(fabsf(compact.h - UI_CALL_BAR_H) < 0.5f);
+
+  // Leaving from the compact bar removes the bar inset immediately; ending the remote side clears the DM preview too.
   d = vsdbg();
   CT_CHECK(d.call_bar_visible && d.call_bar_leave.w > 0.0f);
   click(d.call_bar_leave.x + d.call_bar_leave.w * 0.5f, d.call_bar_leave.y + d.call_bar_leave.h * 0.5f);
   frame(3);
-  CT_CHECK(!ui_call_bar_active(F.ui));
+  CT_CHECK(!ui_call_bar_active(F.ui) && !ui_call_preview_active(F.ui));
+  CT_CHECK(ui_call_bar_rect(F.ui).w == 0.0f);
+  CT_CHECK(ccord_mock_end_call(F.transport, call_ch, &err) == CCORD_OK);
+  frame(3);
+  CT_CHECK(ccord_session_select_guild(F.session, CCORD_DM_GUILD_ID, &err) == CCORD_OK);
+  CT_CHECK(ccord_session_select_channel(F.session, call_ch, &err) == CCORD_OK);
+  frame(2);
+  CT_CHECK(!ui_call_preview_active(F.ui) && ui_call_bar_rect(F.ui).w == 0.0f);
   CT_CHECK(fabsf(ui_rect(F.ui->layout.message_area).y - ma_before.y) < 0.5f);
   CT_CHECK(ccord_session_select_guild(F.session, 2001, &err) == CCORD_OK);
   frame(2);

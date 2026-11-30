@@ -538,8 +538,19 @@ bool uc_handle_right_click(ccord_ui *ui, const ccord_input_event *ev)
   } else if (!ui->discovery_open && h.mrow >= 0) {
     uc_open_menu_at(ui, ev, (ccord_menu_context){CCORD_MENU_MEMBER, g, 0, 0, h.user, nullptr, nullptr});
   } else if (!ui->discovery_open && ui_call_bar_rect(ui).w > 0.0f && ui_in_rect(ev->x, ev->y, ui_call_bar_rect(ui))) {
+    ccord_id puid = ui_call_participant_at(ui, ev->x, ev->y);
+    if (puid != CCORD_ID_NONE) {
+      const ccord_channel *sel = ui_selected_channel(ui);
+      ccord_id cid = sel ? sel->id : CCORD_ID_NONE;
+      uc_open_menu_at(ui, ev, (ccord_menu_context){CCORD_MENU_MEMBER, CCORD_DM_GUILD_ID, cid, 0, puid, nullptr, nullptr});
+      return true;
+    }
     const ccord_voice_state *sv = ui_self_voice(ui);
     const ccord_channel *cch = sv ? ccord_store_channel(ui->d.store, sv->channel_id) : nullptr;
+    if (!cch) {
+      const ccord_channel *sel = ui_selected_channel(ui);
+      if (sel && sel->guild_id == CCORD_DM_GUILD_ID) cch = sel;
+    }
     if (cch && cch->guild_id == CCORD_DM_GUILD_ID) {
       if (!ui_channel_is_group_dm(cch)) {
         const ccord_user *du = ui_dm_recipient(ui, cch);

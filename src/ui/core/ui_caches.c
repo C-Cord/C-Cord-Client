@@ -1005,6 +1005,12 @@ void ui_ensure_caches(ccord_ui *ui)
     ccord_vlist_invalidate_all(&ui->vlist);
     ui->dirty = true;
   }
+  // A DM/Group DM call starting, ending, collapsing or switching channels changes the reserved call strip height.
+  float want_call_h = ui_call_strip_height_for(ui, ui->layout.message_area.h + ui->built_call_strip_h);
+  if (fabsf(want_call_h - ui->built_call_strip_h) > 0.5f) {
+    ui_compute_layout(ui);
+    ui->dirty = true;
+  }
   uint64_t rev = ccord_store_revision(ui->d.store);
   uint64_t lists_rev = ccord_store_lists_revision(ui->d.store);
   uint64_t decor_rev = ui->d.contrib ? ccord_contrib_decorators_revision(ui->d.contrib) : 0;

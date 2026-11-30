@@ -28,6 +28,7 @@ struct ccord_ui {
   bool members_available;   // the window is wide enough for a member list (button shown)
   int panel_state;          // (panel hidden, panel is profile) the layout was last computed for; ui_ensure_caches relays out on a change
   bool built_voice_bar;     // whether ui_self_voice(ui) was active on the last layout pass
+  float built_call_strip_h; // height reserved above message_area for the DM call preview panel or compact call bar
 
   // caches rebuilt when the store revision or the selected guild changes
   uint64_t built_rev, built_lists_rev, built_contrib_rev;

@@ -129,12 +129,28 @@ typedef enum ui_voice_prompt_kind : uint8_t {
   UI_VOICE_PROMPT_TOPIC,        // PATCH /stage-instances/{c}
 } ui_voice_prompt_kind;
 
+#define UI_CALL_PREVIEW_MAX 10u
 typedef struct ui_voice_surfaces_debug {
   bool ring_visible;
   ccord_rect ring_accept, ring_decline;
   bool call_bar_visible;
   ccord_id call_bar_channel;
   ccord_rect call_bar_leave;
+  bool call_preview_visible;
+  ccord_id call_preview_channel;
+  ccord_rect call_preview_rect;
+  ccord_rect call_preview_mute, call_preview_deaf, call_preview_cam, call_preview_screen;
+  ccord_rect call_preview_join, call_preview_decline, call_preview_collapse, call_preview_stage;
+  size_t call_preview_participant_count;
+  struct {
+    ccord_id user_id;
+    ccord_rect rect;
+    bool connected;
+    bool ringing;
+    bool speaking;
+    bool muted;
+    bool deafened;
+  } call_preview_participants[UI_CALL_PREVIEW_MAX];
   bool header_call_visible;
   ccord_rect header_call;
   bool prompt_open;

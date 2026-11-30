@@ -2229,10 +2229,166 @@ static void test_voice_restricted_channel_ui(void)
   frame(2);
 }
 
+// ---- DM & Group DM in-channel call preview panel ------------------------------------------------
+
+static void test_dm_call_preview_panel(void)
+{
+  ccord_error err;
+  CT_CHECK(ccord_session_select_guild(F.session, CCORD_DM_GUILD_ID, &err) == CCORD_OK);
+  frame(2);
+
+  // 1:1 DM incoming call preview: open the DM before joining and verify caller avatar + Join/Decline.
+  ccord_id call_ch = 0;
+  CT_CHECK(ccord_mock_push_incoming_call(F.transport, ADA, &call_ch, &err) == CCORD_OK);
+  frame(3);
+  CT_CHECK(ccord_session_select_channel(F.session, call_ch, &err) == CCORD_OK);
+  frame(2);
+
+  ui_voice_surfaces_debug d = vsdbg();
+  CT_CHECK(d.call_preview_visible && d.call_preview_channel == call_ch);
+  CT_CHECK(d.call_preview_rect.h > UI_CALL_BAR_H);
+  CT_CHECK(d.call_preview_join.w > 0.0f && d.call_preview_decline.w > 0.0f);
+  CT_CHECK(d.call_preview_participant_count == 1u);
+  CT_CHECK(d.call_preview_participants[0].user_id == ADA && d.call_preview_participants[0].connected);
+  ccord_rect ma = ui_rect(F.ui->layout.message_area);
+  CT_CHECK(ma.y >= d.call_preview_rect.y + d.call_preview_rect.h - 0.5f);
+
+  // Join directly from the call preview panel's Join Call button.
+  click_rect(d.call_preview_join);
+  frame(3);
+  const ccord_voice_state *me = ccord_store_voice_user(F.store, CCORD_DM_GUILD_ID, ME);
+  CT_CHECK(me && me->channel_id == call_ch);
+
+  // Connected 1:1 preview shows both Ada and self, plus all 5 circular controls.
+  ccord_store_set_speaking(F.store, ADA, true);
+  frame(2);
+  shot("dm_call_preview_1on1");
+  d = vsdbg();
+  CT_CHECK(d.call_preview_visible && d.call_bar_visible && d.call_bar_channel == call_ch);
+  CT_CHECK(d.call_preview_participant_count == 2u);
+  bool saw_ada_speaking = false, saw_me = false;
+  for (size_t i = 0; i < d.call_preview_participant_count; i++) {
+    if (d.call_preview_participants[i].user_id == ADA && d.call_preview_participants[i].speaking) {
+      saw_ada_speaking = true;
+    }
+    if (d.call_preview_participants[i].user_id == ME && d.call_preview_participants[i].connected) {
+      saw_me = true;
+    }
+  }
+  CT_CHECK(saw_ada_speaking && saw_me);
+  CT_CHECK(d.call_preview_cam.w > 0.0f && d.call_preview_screen.w > 0.0f &&
+           d.call_preview_mute.w > 0.0f && d.call_preview_deaf.w > 0.0f && d.call_bar_leave.w > 0.0f);
+
+  // Mute and deafen directly from the preview controls.
+  click_rect(d.call_preview_mute);
+  frame(3);
+  me = ccord_store_voice_user(F.store, CCORD_DM_GUILD_ID, ME);
+  CT_CHECK(me && me->self_mute);
+  click_rect(d.call_preview_deaf);
+  frame(3);
+  me = ccord_store_voice_user(F.store, CCORD_DM_GUILD_ID, ME);
+  CT_CHECK(me && me->self_deaf);
+  // Restore undeaf / unmute.
+  click_rect(d.call_preview_deaf);
+  frame(3);
+  click_rect(d.call_preview_mute);
+  frame(3);
+
+  // Collapse to compact 36px bar, then re-expand.
+  d = vsdbg();
+  CT_CHECK(d.call_preview_collapse.w > 0.0f);
+  click_rect(d.call_preview_collapse);
+  frame(2);
+  d = vsdbg();
+  CT_CHECK(!d.call_preview_visible && d.call_bar_visible);
+  CT_CHECK(fabsf(ui_call_bar_rect(F.ui).h - UI_CALL_BAR_H) < 0.5f);
+  CT_CHECK(d.call_preview_collapse.w > 0.0f);
+  click_rect(d.call_preview_collapse);
+  frame(2);
+  d = vsdbg();
+  CT_CHECK(d.call_preview_visible && ui_call_bar_rect(F.ui).h > UI_CALL_BAR_H);
+
+  // Stage button opens the full voice stage for this DM call.
+  CT_CHECK(d.call_preview_stage.w > 0.0f);
+  click_rect(d.call_preview_stage);
+  frame(2);
+  CT_CHECK(F.ui->stage_channel == call_ch);
+  ui_clear_voice_stage(F.ui);
+  frame(2);
+
+  // Leave via the red Disconnect circle button: self disconnects, while Ada remains in the ongoing
+  // call (preview stays visible with Join Call until the remote side hangs up, matching Discord).
+  d = vsdbg();
+  CT_CHECK(d.call_bar_leave.w > 0.0f);
+  click_rect(d.call_bar_leave);
+  frame(3);
+  d = vsdbg();
+  CT_CHECK(!d.call_bar_visible && d.call_preview_visible && d.call_preview_join.w > 0.0f);
+  CT_CHECK(d.call_preview_participant_count == 1u && d.call_preview_participants[0].user_id == ADA);
+  // Once the remote side ends the call (CALL_DELETE), the preview disappears completely.
+  CT_CHECK(ccord_mock_end_call(F.transport, call_ch, &err) == CCORD_OK);
+  frame(3);
+  CT_CHECK(!vsdbg().call_preview_visible && !vsdbg().call_bar_visible);
+  ccord_store_set_speaking(F.store, ADA, false);
+
+  // Group DM call preview: multiple connected participants + a ringing participant.
+  ccord_id gdm_id = 909500u;
+  ccord_channel gdm = {
+    .id = gdm_id,
+    .guild_id = CCORD_DM_GUILD_ID,
+    .name = "Squad Call",
+    .topic = "",
+    .kind = CCORD_CHANNEL_TEXT,
+    .discord_type = CCORD_DISCORD_CHANNEL_GROUP_DM,
+    .recipient_count = 3,
+    .recipient_ids = {ADA, BJORN, CHEN},
+  };
+  CT_CHECK(ccord_store_upsert_channel(F.store, &gdm, &err) == CCORD_OK);
+  ccord_voice_state vs_ada = {.guild_id = CCORD_DM_GUILD_ID, .channel_id = gdm_id, .user_id = ADA};
+  ccord_voice_state vs_bjorn = {.guild_id = CCORD_DM_GUILD_ID, .channel_id = gdm_id, .user_id = BJORN, .self_mute = true};
+  CT_CHECK(ccord_store_set_voice_state(F.store, &vs_ada, &err) == CCORD_OK);
+  CT_CHECK(ccord_store_set_voice_state(F.store, &vs_bjorn, &err) == CCORD_OK);
+  ccord_call_state gcall = {
+    .channel_id = gdm_id,
+    .region = "us-east",
+    .ringing = {CHEN},
+    .ringing_count = 1,
+    .active = true,
+  };
+  CT_CHECK(ccord_store_set_call(F.store, &gcall, &err) == CCORD_OK);
+  CT_CHECK(ccord_session_select_channel(F.session, gdm_id, &err) == CCORD_OK);
+  frame(2);
+  shot("dm_call_preview_group");
+
+  d = vsdbg();
+  CT_CHECK(d.call_preview_visible && d.call_preview_channel == gdm_id);
+  CT_CHECK(d.call_preview_join.w > 0.0f && d.call_preview_decline.w == 0.0f);   // ongoing call, self not rung
+  CT_CHECK(d.call_preview_participant_count == 3u);
+  bool g_ada = false, g_bjorn_muted = false, g_chen_ringing = false;
+  for (size_t i = 0; i < d.call_preview_participant_count; i++) {
+    if (d.call_preview_participants[i].user_id == ADA && d.call_preview_participants[i].connected) g_ada = true;
+    if (d.call_preview_participants[i].user_id == BJORN && d.call_preview_participants[i].connected &&
+        d.call_preview_participants[i].muted) g_bjorn_muted = true;
+    if (d.call_preview_participants[i].user_id == CHEN && d.call_preview_participants[i].ringing) g_chen_ringing = true;
+  }
+  CT_CHECK(g_ada && g_bjorn_muted && g_chen_ringing);
+
+  // Clean up synthetic Group DM call state.
+  vs_ada.channel_id = CCORD_ID_NONE;
+  vs_bjorn.channel_id = CCORD_ID_NONE;
+  (void)ccord_store_set_voice_state(F.store, &vs_ada, &err);
+  (void)ccord_store_set_voice_state(F.store, &vs_bjorn, &err);
+  (void)ccord_store_remove_call(F.store, gdm_id, &err);
+  (void)ccord_store_delete_channel(F.store, gdm_id, &err);
+  CT_CHECK(ccord_session_select_guild(F.session, HQ, &err) == CCORD_OK);
+  frame(2);
+}
+
 int main(int argc, char **argv)
 {
   if (!setup(argc > 0 ? argv[0] : "test_ui_voice_surfaces")) return 77;
   test_dm_call();
+  test_dm_call_preview_panel();
   test_volume_and_mute();
   test_voice_status();
   test_stage();
