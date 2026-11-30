@@ -1,10 +1,43 @@
 // SPDX-License-Identifier: AGPL-3.0-only WITH C-Cord-Extension-Exception
 // Copyright (C) 2026 C-Cord contributors — see LICENSE and LICENSES/C-Cord-Extension-Exception.txt
+#define _GNU_SOURCE
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#include <ftw.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static int ccord_test_unlink_cb(const char *fpath, const struct stat *sb, int typeflag, struct FTW *ftwbuf) {
+  (void)sb; (void)typeflag; (void)ftwbuf;
+  return remove(fpath);
+}
+static char *ccord_test_data_dir = NULL;
+static void ccord_test_cleanup_dir(void) {
+  if (ccord_test_data_dir) {
+    nftw(ccord_test_data_dir, ccord_test_unlink_cb, 64, FTW_DEPTH | FTW_PHYS);
+    free(ccord_test_data_dir);
+    ccord_test_data_dir = NULL;
+  }
+}
+static const char *ccord_test_init_dir(const char *prefix) {
+  if (ccord_test_data_dir) return ccord_test_data_dir;
+  const char *tmp = getenv("TMPDIR");
+  if (!tmp || !tmp[0]) tmp = "/tmp";
+  size_t len = strlen(tmp) + strlen(prefix) + 16;
+  ccord_test_data_dir = malloc(len);
+  if (!ccord_test_data_dir) abort();
+  snprintf(ccord_test_data_dir, len, "%s/%s_XXXXXX", tmp, prefix);
+  if (!mkdtemp(ccord_test_data_dir)) {
+    free(ccord_test_data_dir);
+    ccord_test_data_dir = NULL;
+    abort();
+  }
+  atexit(ccord_test_cleanup_dir);
+  return ccord_test_data_dir;
+}
 
 #include <ccord/core/alloc.h>
 #include <ccord/core/paths.h>
@@ -174,6 +207,7 @@ static bool fixture_init(void)
   F.now = 1000;
   ccord_error err = {0};
   if (ccord_paths_init("test_ui_mobile", &err) != CCORD_OK) return false;
+  ccord_paths_set_data_dir(ccord_test_init_dir("ui_mobile_data"));
   char tpath[CCORD_PATH_MAX];
   if (ccord_paths_join(tpath, sizeof tpath, ccord_paths_asset_dir(), "themes/c-cord-dark.theme", &err) != CCORD_OK) {
     return false;
