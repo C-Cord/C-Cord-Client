@@ -79,13 +79,15 @@ ccord_audio *ccord_audio_create(const ccord_audio_config *cfg, ccord_error *err)
   a->frame_bytes = (uint64_t)c.channels * sizeof(int16_t);
   a->frame_samples = c.frame_samples;
   const char *vdrv = SDL_GetCurrentVideoDriver();
-  if (vdrv && strcmp(vdrv, "dummy") == 0) {
+  bool headless_dummy = vdrv && strcmp(vdrv, "dummy") == 0;
+  if (headless_dummy) {
     SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
   }
   // Headless CI has no audio device. A valid inert handle keeps the media loop
   // simple: it drains silence and drops playback instead of failing to start.
   if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-    CCORD_LOG_D("audio: SDL audio unavailable: %s", SDL_GetError());
+    if (headless_dummy) CCORD_LOG_D("audio: SDL audio unavailable: %s", SDL_GetError());
+    else CCORD_LOG_W("audio: SDL audio unavailable: %s", SDL_GetError());
     return a;
   }
   a->audio_init = true;
@@ -96,16 +98,18 @@ ccord_audio *ccord_audio_create(const ccord_audio_config *cfg, ccord_error *err)
   if (!a->stream && a->opened_id != def) {
     // An explicit device id may be stale (unplugged since the settings page was
     // drawn); fall back to the system default instead of going silent.
-    CCORD_LOG_D("audio: device %u unavailable (%s); using default", (unsigned)a->opened_id, SDL_GetError());
+    CCORD_LOG_W("audio: %s device %u unavailable (%s); using default",
+                c.capture ? "capture" : "playback", (unsigned)a->opened_id, SDL_GetError());
     a->opened_id = def;
     a->stream = ccord_audio_open_device_stream(def, &a->spec, a->frame_samples);
   }
   if (!a->stream) {
-    CCORD_LOG_D("audio: no %s device: %s", c.capture ? "capture" : "playback", SDL_GetError());
+    if (headless_dummy) CCORD_LOG_D("audio: no %s device: %s", c.capture ? "capture" : "playback", SDL_GetError());
+    else CCORD_LOG_W("audio: no %s device: %s", c.capture ? "capture" : "playback", SDL_GetError());
     return a;
   }
   if (!SDL_ResumeAudioStreamDevice(a->stream)) {
-    CCORD_LOG_D("audio: cannot start %s stream: %s", c.capture ? "capture" : "playback", SDL_GetError());
+    CCORD_LOG_W("audio: cannot start %s stream: %s", c.capture ? "capture" : "playback", SDL_GetError());
     SDL_DestroyAudioStream(a->stream);
     a->stream = nullptr;
     return a;

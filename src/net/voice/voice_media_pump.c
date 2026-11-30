@@ -433,8 +433,14 @@ static void vg_send_audio_payload(ccord_voice_gateway *g, const uint8_t *opus, s
   if (g->dave) {
     vg_dave_ensure_audio_ssrc(g, g->ssrc);
     size_t ct_len = 0;
-    if (ccord_dave_encrypt(g->dave, CCORD_DAVE_AUDIO, g->ssrc, opus, opus_len, dave_buf, sizeof dave_buf, &ct_len) !=
-        CCORD_DAVE_OK) {
+    ccord_dave_result drc = ccord_dave_encrypt(g->dave, CCORD_DAVE_AUDIO, g->ssrc, opus, opus_len, dave_buf,
+                                               sizeof dave_buf, &ct_len);
+    if (drc != CCORD_DAVE_OK) {
+      uint64_t now = vg_now(g);
+      if (g->last_tx_warn_ms == 0 || now >= g->last_tx_warn_ms + 5000u) {
+        g->last_tx_warn_ms = now;
+        CCORD_LOG_W("voice: dropping TX audio frame (DAVE encrypt rc=%d, epoch=%u)", (int)drc, (unsigned)g->dave_epoch);
+      }
       return;
     }
     payload = dave_buf;
@@ -444,7 +450,13 @@ static void vg_send_audio_payload(ccord_voice_gateway *g, const uint8_t *opus, s
   ccord_voice_rtp_header(rtp, sizeof rtp, g->rtp_seq++, g->rtp_timestamp, g->ssrc);
   g->rtp_timestamp += CCORD_VOICE_FRAME_SAMPLES;
   ccord_error eerr;
-  (void)vg_seal_and_send_rtp(g, rtp, sizeof rtp, payload, payload_len, &eerr);
+  if (vg_seal_and_send_rtp(g, rtp, sizeof rtp, payload, payload_len, &eerr) != CCORD_OK) {
+    uint64_t now = vg_now(g);
+    if (g->last_tx_warn_ms == 0 || now >= g->last_tx_warn_ms + 5000u) {
+      g->last_tx_warn_ms = now;
+      CCORD_LOG_W("voice: TX audio RTP send failed: %s", eerr.message);
+    }
+  }
 }
 
 static bool vg_is_stream_video_ssrc(const ccord_voice_gateway *g, uint32_t ssrc)
@@ -945,7 +957,11 @@ void vg_pump_udp(ccord_voice_gateway *g)
       vg_pcm_mix_peek(&g->sb_pcm, frame, CCORD_VOICE_FRAME_SAMPLES);
       vg_pcm_drop(&g->sb_pcm, CCORD_VOICE_FRAME_SAMPLES);
     }
-    g->next_audio_tx_ms = (g->next_audio_tx_ms == 0 ? now : g->next_audio_tx_ms) + 20u;
+    if (g->next_audio_tx_ms == 0 || now > g->next_audio_tx_ms + 60u) {
+      g->next_audio_tx_ms = now + 20u;
+    } else {
+      g->next_audio_tx_ms += 20u;
+    }
     uint8_t flags = (uint8_t)((mic_on ? 1u : 0u) | (sb_on ? 2u : 0u));
     if (flags != g->tx_speaking_flags) {
       ccord_error serr;

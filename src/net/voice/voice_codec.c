@@ -44,7 +44,9 @@ ccord_voice_codec *ccord_voice_codec_create(ccord_error *err)
   (void)opus_encoder_ctl(c->enc, OPUS_SET_COMPLEXITY(5));
   (void)opus_encoder_ctl(c->enc, OPUS_SET_INBAND_FEC(1));
   (void)opus_encoder_ctl(c->enc, OPUS_SET_PACKET_LOSS_PERC(5));
-  (void)opus_encoder_ctl(c->enc, OPUS_SET_DTX(1));
+  // C-Cord's own VAD + hangover + explicit 5-frame silence tail already gate silence; keep Opus DTX
+  // disabled so libopus does not emit 1-2 byte TOC-only frames inside active speech windows.
+  (void)opus_encoder_ctl(c->enc, OPUS_SET_DTX(0));
   return c;
 }
 

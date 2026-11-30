@@ -203,6 +203,8 @@ void ccord_voice_gateway_stats(const ccord_voice_gateway *g, ccord_rtc_stats *ou
 void ccord_voice_gateway_set_dsp(ccord_voice_gateway *g, const ccord_voice_config *cfg);
 // Copies up to `cap` recognized DAVE peer user IDs into `out_ids` and returns total peer count.
 size_t ccord_voice_gateway_dave_peers(ccord_voice_gateway *g, ccord_id *out_ids, size_t cap);
+// Pre-registers known channel member IDs with DAVE so MLS proposals/welcomes arriving before OP 11 recognize them.
+void ccord_voice_gateway_register_dave_peers(ccord_voice_gateway *g, const ccord_id *ids, size_t count);
 
 // Opus + RTP/xsalsa20_poly1305 media framing (linked when CCORD_LIVE_ACCOUNT=ON).
 typedef struct ccord_voice_codec ccord_voice_codec;

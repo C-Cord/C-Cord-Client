@@ -153,6 +153,11 @@ void ccord_audio_destroy(ccord_audio *a)
   free(a);
 }
 
+bool ccord_audio_available(const ccord_audio *a)
+{
+  return a != nullptr;
+}
+
 size_t ccord_audio_read(ccord_audio *a, int16_t *pcm, size_t frames)
 {
   if (!a || !a->capture || a->paused || !pcm) return 0;

@@ -110,7 +110,9 @@ void live_voice_cache_from_event(live *l, const ccord_net_event *ev)
   if (ev->voice_state) {
     live_voice_cache_put(l, ev->voice_state);
     ccord_id uid = ev->voice_state->user_id;
-    if (uid != CCORD_ID_NONE && ev->voice_state->channel_id != CCORD_ID_NONE) {
+    ccord_id cid = ev->voice_state->channel_id;
+    if (uid != CCORD_ID_NONE && cid != CCORD_ID_NONE) {
+      if (l->voice && cid == l->voice_channel) ccord_voice_gateway_register_dave_peers(l->voice, &uid, 1);
       if (l->tx_stream.vs) ccord_vstream_register_peers(l->tx_stream.vs, CCORD_ID_NONE, &uid, 1);
       if (l->rx_stream.vs) ccord_vstream_register_peers(l->rx_stream.vs, l->watched_user, &uid, 1);
     }
@@ -119,7 +121,9 @@ void live_voice_cache_from_event(live *l, const ccord_net_event *ev)
     for (size_t i = 0; i < ev->voice_state_count; i++) {
       live_voice_cache_put(l, &ev->voice_states[i]);
       ccord_id uid = ev->voice_states[i].user_id;
-      if (uid != CCORD_ID_NONE && ev->voice_states[i].channel_id != CCORD_ID_NONE) {
+      ccord_id cid = ev->voice_states[i].channel_id;
+      if (uid != CCORD_ID_NONE && cid != CCORD_ID_NONE) {
+        if (l->voice && cid == l->voice_channel) ccord_voice_gateway_register_dave_peers(l->voice, &uid, 1);
         if (l->tx_stream.vs) ccord_vstream_register_peers(l->tx_stream.vs, CCORD_ID_NONE, &uid, 1);
         if (l->rx_stream.vs) ccord_vstream_register_peers(l->rx_stream.vs, l->watched_user, &uid, 1);
       }
@@ -336,6 +340,16 @@ void live_voice_maybe_start(live *l)
   bool cam_rx = l->camera_rx_enabled && !l->in_background;
   ccord_voice_gateway_set_camera_rx(vg, cam_rx);   // main voice gateway only: per-user remote cameras
   l->voice_camera_rx_applied = cam_rx;
+  // Seed DAVE with known peers in this voice channel from main-gateway VOICE_STATE_UPDATEs so early
+  // DAVE PROPOSALS/WELCOME frames arriving before OP 11 CLIENTS_CONNECT still recognize every peer.
+  ccord_id peer_ids[LIVE_VOICE_CACHE_MAX];
+  size_t peer_n = 0;
+  for (size_t i = 0; i < l->voice_cache_count && peer_n < LIVE_VOICE_CACHE_MAX; i++) {
+    if (l->voice_cache[i].channel_id == l->voice_channel && l->voice_cache[i].user_id != CCORD_ID_NONE) {
+      peer_ids[peer_n++] = l->voice_cache[i].user_id;
+    }
+  }
+  if (peer_n > 0) ccord_voice_gateway_register_dave_peers(vg, peer_ids, peer_n);
   live_voice_publish(l, vg);
   l->vlink_gw_reported = false;
   if (l->vlink == LV_WAIT_SERVER) l->vlink = LV_IDLE;   // the new credentials arrived; the gateway takes over

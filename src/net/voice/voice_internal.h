@@ -212,6 +212,7 @@ struct ccord_voice_gateway {
   bool suppressed;              // stage suppress: mic TX gated like closed PTT (local-only)
   uint32_t dave_epoch;          // last DAVE PREPARE_EPOCH value (telemetry only)
   uint8_t tx_speaking_flags;    // SPEAKING flags last sent (mic=1, soundboard=2)
+  uint64_t last_tx_warn_ms;     // rate-limit timestamp for TX audio drop warnings
   // ---- Go Live stream-audio tap (m5-live-transport) ----------------------------------------------------
   // When set, decrypted Opus RX packets are delivered here (with RTP seq / 48 kHz timestamp) instead of
   // entering the jitter/PCM pipeline: a vstream connection wants raw stream audio, not mixed microphone PCM.

@@ -213,9 +213,36 @@ static void test_dave_two_party_e2ee(void)
 #endif
 }
 
+static void test_dave_welcome_failure_recovery(void)
+{
+#if defined(CCORD_HAVE_DAVE) && CCORD_HAVE_DAVE
+  peer_queue q = {0};
+  ccord_error err;
+  ccord_dave *d = ccord_dave_create(1002u, 3121u, capture_send, &q, &err);
+  CT_CHECK(d != nullptr);
+  if (!d) return;
+
+  uint16_t ver = ccord_dave_max_protocol_version();
+  ccord_dave_on_session_description(d, ver);
+  CT_CHECK(find_sent(&q, true, CCORD_VOICE_OP_DAVE_KEY_PACKAGE) != nullptr);
+
+  // Feeding a corrupt Welcome must emit OP 31 (INVALID_COMMIT_WELCOME) and re-init the session
+  // to emit a fresh OP 26 (MLS KeyPackage) so E2EE recovery never stalls.
+  q.count = 0;
+  const uint8_t bogus_welcome[12] = {0xFF, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA};
+  ccord_dave_on_welcome(d, 7u, bogus_welcome, sizeof bogus_welcome);
+  CT_CHECK(find_sent(&q, false, CCORD_VOICE_OP_DAVE_INVALID_COMMIT) != nullptr);
+  sent_msg *kp = find_sent(&q, true, CCORD_VOICE_OP_DAVE_KEY_PACKAGE);
+  CT_CHECK(kp != nullptr && kp->len > 1u);
+
+  ccord_dave_destroy(d);
+#endif
+}
+
 int main(void)
 {
   test_vframe_framing();
   test_dave_two_party_e2ee();
+  test_dave_welcome_failure_recovery();
   return CT_RESULT("test_voice_dave");
 }

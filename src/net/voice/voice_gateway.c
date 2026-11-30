@@ -980,6 +980,8 @@ static ccord_status vg_handle_unlocked(ccord_voice_gateway *g, const char *json,
       g->bitrate_window_ms = vg_now(g);
       g->bitrate_bytes = 0;
       g->bitrate_kbps = 0;
+      g->tx_speaking_flags = 0;
+      g->next_audio_tx_ms = 0;
       g->state = CCORD_VOICE_ESTABLISHED;
       ccord_vc_established(&g->rc, vg_now(g));
       atomic_store(&g->keyframe_requested, true);
@@ -992,9 +994,12 @@ static ccord_status vg_handle_unlocked(ccord_voice_gateway *g, const char *json,
     case CCORD_VOICE_OP_RESUMED:
       if (g->state != CCORD_VOICE_RECONNECTING || !vg_parse_resumed(&ev)) break;
       // Only the WebSocket was replaced: UDP, secret, DAVE, ssrc and speaking maps and the camera table carry on.
+      // Reset tx_speaking_flags so the resumed WS always emits a fresh OP 5 SPEAKING before outgoing RTP audio.
       g->state = CCORD_VOICE_ESTABLISHED;
       g->has_failure = false;
       g->heartbeat_pending = false;
+      g->tx_speaking_flags = 0;
+      g->next_audio_tx_ms = 0;
       g->next_heartbeat = vg_now(g) + g->heartbeat_ms;
       g->bitrate_window_ms = vg_now(g);
       g->bitrate_bytes = 0;
@@ -1573,4 +1578,12 @@ size_t ccord_voice_gateway_dave_peers(ccord_voice_gateway *g, ccord_id *out_ids,
   size_t n = g->dave ? ccord_dave_peers(g->dave, out_ids, cap) : 0;
   ccord_mutex_unlock(g->mtx);
   return n;
+}
+
+void ccord_voice_gateway_register_dave_peers(ccord_voice_gateway *g, const ccord_id *ids, size_t count)
+{
+  if (!g || !ids || count == 0) return;
+  ccord_mutex_lock(g->mtx);
+  if (g->dave) ccord_dave_on_clients_connect(g->dave, ids, count);
+  ccord_mutex_unlock(g->mtx);
 }

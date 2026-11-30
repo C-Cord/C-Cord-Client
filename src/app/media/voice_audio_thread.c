@@ -59,17 +59,25 @@ static void audio_thread_main(void *arg)
                              .capture = true,
                              .device_id = t->io.input_device_id[0] ? t->io.input_device_id : nullptr};
   ccord_audio *cap = ccord_audio_create(&ccfg, &err);
-  if (!cap && ccfg.device_id != nullptr) {
+  if ((!cap || !ccord_audio_available(cap)) && ccfg.device_id != nullptr) {
+    ccord_audio_destroy(cap);
     ccfg.device_id = nullptr;
     cap = ccord_audio_create(&ccfg, &err);
+  }
+  if (!ccord_audio_available(cap)) {
+    CCORD_LOG_W("voice-audio: microphone capture stream unavailable (TX silent)");
   }
   ccord_audio_config pcfg = {.sample_rate = 48000, .channels = 2, .frame_samples = (int)AUDIO_FRAME_SAMPLES,
                              .capture = false,
                              .device_id = t->io.output_device_id[0] ? t->io.output_device_id : nullptr};
   ccord_audio *play = ccord_audio_create(&pcfg, &err);
-  if (!play && pcfg.device_id != nullptr) {
+  if ((!play || !ccord_audio_available(play)) && pcfg.device_id != nullptr) {
+    ccord_audio_destroy(play);
     pcfg.device_id = nullptr;
     play = ccord_audio_create(&pcfg, &err);
+  }
+  if (!ccord_audio_available(play)) {
+    CCORD_LOG_W("voice-audio: playback stream unavailable");
   }
 
   int16_t pcm[AUDIO_FRAME_SAMPLES * 2];

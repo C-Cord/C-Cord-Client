@@ -400,6 +400,56 @@ static void test_build_resume(void)
   ccord_buf_free(&b);
 }
 
+static void test_resume_resyncs_speaking_and_dave_peers(void)
+{
+  vcap cap;
+  sfu s;
+  ccord_voice_gateway *g = bring_up(&cap, &s);
+  CT_CHECK(g != nullptr);
+  if (!g) return;
+
+  // Pre-registering channel peers before OP 11 makes them visible to DAVE immediately.
+  const ccord_id peers[2] = {2001u, 2002u};
+  ccord_voice_gateway_register_dave_peers(g, peers, 2);
+  ccord_id got_peers[8] = {0};
+  size_t npeers = ccord_voice_gateway_dave_peers(g, got_peers, 8);
+  bool saw_2001 = false, saw_2002 = false;
+  for (size_t i = 0; i < npeers; i++) {
+    if (got_peers[i] == 2001u) saw_2001 = true;
+    if (got_peers[i] == 2002u) saw_2002 = true;
+  }
+  CT_CHECK(saw_2001 && saw_2002);
+
+  // Transmit loud audio so tx_speaking_flags becomes 1 before the WS drop.
+  int16_t loud[CCORD_VOICE_FRAME_SAMPLES * CCORD_VOICE_CHANNELS];
+  for (size_t i = 0; i < CCORD_VOICE_FRAME_SAMPLES; i++) {
+    int16_t v = (i % 48u) < 24u ? (int16_t)12000 : (int16_t)-12000;
+    loud[i * 2u] = v;
+    loud[i * 2u + 1u] = v;
+  }
+  ccord_error err;
+  CT_CHECK(ccord_voice_gateway_push_pcm(g, loud, CCORD_VOICE_FRAME_SAMPLES, &err) == CCORD_OK);
+  tnow += 25;
+  gw_poll(g);
+  CT_CHECK(count_op(&cap, 5) >= 1);
+
+  // Drop WS and resume: OP_RESUMED resets tx_speaking_flags so the next TX frame re-emits OP 5 SPEAKING.
+  cap.count = 0;
+  ccord_voice_gateway_network_event(g);
+  gw_poll(g);
+  CT_CHECK(gw_handle(g, "{\"op\":8,\"d\":{\"heartbeat_interval\":1000}}") == CCORD_OK);
+  CT_CHECK(gw_handle(g, "{\"op\":9,\"d\":null}") == CCORD_OK);
+  CT_CHECK(ccord_voice_gateway_state(g) == CCORD_VOICE_ESTABLISHED);
+  cap.count = 0;
+  CT_CHECK(ccord_voice_gateway_push_pcm(g, loud, CCORD_VOICE_FRAME_SAMPLES, &err) == CCORD_OK);
+  tnow += 25;
+  gw_poll(g);
+  CT_CHECK(count_op(&cap, 5) >= 1);
+
+  ccord_voice_gateway_destroy(g);
+  sfu_close(&s);
+}
+
 int main(void)
 {
   test_build_resume();
@@ -407,5 +457,6 @@ int main(void)
   test_refused_resume_plans();
   test_resume_without_answer_escalates();
   test_network_nudge();
+  test_resume_resyncs_speaking_and_dave_peers();
   return CT_RESULT("test_voice_resume");
 }

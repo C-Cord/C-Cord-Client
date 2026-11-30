@@ -562,8 +562,10 @@ void ccord_dave_on_announce_commit(ccord_dave *d, uint16_t transition_id, const 
     dave_send_ready_for_transition(d, transition_id);
     return;
   }
+  CCORD_LOG_W("dave: commit failed (transition %u), reinitializing session", (unsigned)transition_id);
   dave_send_invalid_commit_welcome(d, transition_id);
-  dave_init_protocol(d, daveSessionGetProtocolVersion(d->session));
+  uint16_t ver = daveSessionGetProtocolVersion(d->session);
+  dave_init_protocol(d, ver ? ver : d->latest_prepared_version);
 #else
   (void)transition_id;
 #endif
@@ -592,8 +594,11 @@ void ccord_dave_on_welcome(ccord_dave *d, uint16_t transition_id, const uint8_t 
     dave_send_ready_for_transition(d, transition_id);
     return;
   }
+  CCORD_LOG_W("dave: welcome failed (transition %u, recognized=%zu), reinitializing session",
+              (unsigned)transition_id, rec_count);
   dave_send_invalid_commit_welcome(d, transition_id);
-  dave_send_key_package(d);
+  uint16_t ver = daveSessionGetProtocolVersion(d->session);
+  dave_init_protocol(d, ver ? ver : d->latest_prepared_version);
 #else
   (void)transition_id;
 #endif
